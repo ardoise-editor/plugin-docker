@@ -1,7 +1,7 @@
 {
   "id": "ardoise.docker",
   "name": { "en": "Docker", "fr": "Docker" },
-  "version": "1.0.1",
+  "version": "1.1.0",
   "api": 1,
   "description": {
     "en": "Containers, images, volumes, networks, registries and Compose: shells, logs, files of containers and volumes, cleanup, ▶ and completion in Dockerfiles",
@@ -23,7 +23,8 @@
     ],
     "panels": [
       { "id": "docker", "title": { "en": "Docker", "fr": "Docker" }, "icon": "\uf308" },
-      { "id": "console", "title": { "en": "Docker Console", "fr": "Console Docker" }, "icon": "\uf489", "location": "bottom" }
+      { "id": "console", "title": { "en": "Docker Console", "fr": "Console Docker" }, "icon": "\uf489", "location": "bottom" },
+      { "id": "settings", "title": { "en": "Docker", "fr": "Docker" }, "location": "settings" }
     ]
   }
 }

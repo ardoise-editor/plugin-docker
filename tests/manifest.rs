@@ -11,7 +11,13 @@ fn read(path: &str) -> String {
 fn the_manifest_is_good_and_each_panel_has_a_glyph() {
     let manifest = ardoise_plugin::manifest::Manifest::parse(&read("plugin.json")).unwrap();
     assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
-    for panel in &manifest.contributes.panels {
+    // The page of the settings has no icon: it is not a panel of the window.
+    for panel in manifest
+        .contributes
+        .panels
+        .iter()
+        .filter(|p| p.id != "settings")
+    {
         let icon = panel.icon.as_deref().unwrap_or_default();
         assert!(
             icon.chars().count() == 1

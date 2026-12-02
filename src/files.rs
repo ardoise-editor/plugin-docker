@@ -7,7 +7,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::engine::{Cli, LONG};
+use crate::engine::{long, Cli};
 
 /// What the user may do as: the user of the image, or root.
 fn exec_args(container: &str, root: bool, input: bool) -> Vec<String> {
@@ -34,7 +34,7 @@ fn sh(
     let mut args = exec_args(container, root, input.is_some());
     args.extend(["sh", "-c", script, "sh"].map(String::from));
     args.extend(values.iter().map(|v| v.to_string()));
-    cli.run_with(&args, input, LONG)
+    cli.run_with(&args, input, long())
 }
 
 /// The label of the containers the plugin makes for itself: they are not

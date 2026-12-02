@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "ardoise-docker"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "ardoise-plugin",
  "base64 0.22.1",
@@ -50,8 +50,8 @@ dependencies = [
 
 [[package]]
 name = "ardoise-plugin"
-version = "0.16.0"
-source = "git+https://github.com/ardoise-editor/plugin-sdk?tag=v0.16.0#6e7ec4fb86908b27706852cf91d49c0347d2a629"
+version = "0.19.0"
+source = "git+https://github.com/ardoise-editor/plugin-sdk?tag=v0.19.0#9b4f96394c094d7ff59c4d2ce63a3fa888332075"
 dependencies = [
  "serde",
  "serde_json",
