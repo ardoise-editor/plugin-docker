@@ -10,9 +10,13 @@ use serde::Deserialize;
 
 /// How long a short command may take (a daemon that hangs must not hang the
 /// plugin).
-const SHORT: Duration = Duration::from_secs(30);
+fn short_wait() -> Duration {
+    Duration::from_secs(crate::settings::value(0))
+}
 /// Removals, stops and cleanups of a big engine.
-pub const LONG: Duration = Duration::from_secs(900);
+pub fn long() -> Duration {
+    Duration::from_secs(crate::settings::value(1) * 60)
+}
 
 /// How to call `docker`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -42,13 +46,13 @@ impl Cli {
 
     /// What a command prints; its error output if it fails.
     pub fn run<S: AsRef<str>>(&self, args: &[S]) -> Result<String, String> {
-        self.run_with(args, None, SHORT)
+        self.run_with(args, None, short_wait())
             .map(|out| String::from_utf8_lossy(&out).into_owned())
     }
 
     /// The same for a command that may be long.
     pub fn run_long<S: AsRef<str>>(&self, args: &[S]) -> Result<String, String> {
-        self.run_with(args, None, LONG)
+        self.run_with(args, None, long())
             .map(|out| String::from_utf8_lossy(&out).into_owned())
     }
 

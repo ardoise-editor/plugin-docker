@@ -225,5 +225,6 @@
   "docker.volume_helper": "Looked into through a temporary busybox container, without network, removed when the tab is closed.",
   "docker.volumes": "Volumes",
   "docker.workdir": "Working folder",
-  "docker.working": "Working…"
+  "docker.working": "Working…",
+  "docker.settings_not_saved": "The settings could not be saved"
 }

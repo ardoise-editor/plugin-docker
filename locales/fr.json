@@ -225,5 +225,6 @@
   "docker.volume_helper": "Exploré via un conteneur busybox temporaire, sans réseau, supprimé à la fermeture de l'onglet.",
   "docker.volumes": "Volumes",
   "docker.workdir": "Dossier de travail",
-  "docker.working": "En cours…"
+  "docker.working": "En cours…",
+  "docker.settings_not_saved": "Les réglages n'ont pas pu être enregistrés"
 }

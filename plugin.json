@@ -23,7 +23,8 @@
     ],
     "panels": [
       { "id": "docker", "title": { "en": "Docker", "fr": "Docker" }, "icon": "\uf308" },
-      { "id": "console", "title": { "en": "Docker Console", "fr": "Console Docker" }, "icon": "\uf489", "location": "bottom" }
+      { "id": "console", "title": { "en": "Docker Console", "fr": "Console Docker" }, "icon": "\uf489", "location": "bottom" },
+      { "id": "settings", "title": { "en": "Docker", "fr": "Docker" }, "location": "settings" }
     ]
   }
 }

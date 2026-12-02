@@ -12,6 +12,7 @@ mod dockerfile;
 mod engine;
 mod files;
 mod registry;
+mod settings;
 mod snapshot;
 mod state;
 mod ui;
@@ -33,9 +34,21 @@ rust_i18n::i18n!("locales", fallback = "en");
 #[derive(Default)]
 struct Docker {
     ctx: Option<Ctx>,
+    /// The page of Preferences › Plugins › Docker.
+    page: settings::Page,
 }
 
+const SETTINGS: &str = "settings";
+
 impl Docker {
+    /// What the page changed is kept.
+    fn keep_settings(&mut self, host: &Host) {
+        let dir = self.ctx(host).lock().data_dir.clone();
+        if self.page.keep(&dir).is_err() {
+            host.error(t!("docker.settings_not_saved"));
+        }
+    }
+
     fn ctx(&mut self, host: &Host) -> Ctx {
         self.ctx
             .get_or_insert_with(|| Ctx::new(host.clone()))
@@ -50,6 +63,8 @@ impl Plugin for Docker {
         {
             let mut app = ctx.lock();
             app.data_dir = params.data_dir.clone();
+            self.page.french = params.settings.locale.starts_with("fr");
+            self.page.load(&params.data_dir);
             let read = |name: &str| std::fs::read_to_string(params.data_dir.join(name)).ok();
             app.cli.context = read("settings.json")
                 .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
@@ -91,7 +106,41 @@ impl Plugin for Docker {
         }
     }
 
+    fn settings_mode(&mut self, host: &Host, draft: bool) {
+        self.page.waits = draft;
+        if draft {
+            host.settings_pending(SETTINGS, self.page.pending());
+        }
+    }
+
+    fn settings_apply(&mut self, host: &Host, panel: &str) {
+        if panel == SETTINGS {
+            self.keep_settings(host);
+            host.settings_pending(SETTINGS, 0);
+        }
+    }
+
+    fn settings_cancel(&mut self, host: &Host, panel: &str) {
+        if panel == SETTINGS {
+            self.page.cancel();
+            host.settings_pending(SETTINGS, 0);
+            host.render(SETTINGS, self.page.view());
+        }
+    }
+
+    fn settings_reset(&mut self, host: &Host, panel: &str) {
+        if panel == SETTINGS {
+            self.page.reset();
+            host.settings_pending(SETTINGS, self.page.pending());
+            host.render(SETTINGS, self.page.view());
+        }
+    }
+
     fn panel_opened(&mut self, host: &Host, panel: &str) {
+        if panel == SETTINGS {
+            host.render(SETTINGS, self.page.view());
+            return;
+        }
         let ctx = self.ctx(host);
         match panel {
             PANEL => {
@@ -127,6 +176,20 @@ impl Plugin for Docker {
     }
 
     fn ui_event(&mut self, host: &Host, event: &UiEvent) {
+        if event.panel == SETTINGS {
+            if self
+                .page
+                .event(&event.action, event.text().unwrap_or_default())
+            {
+                if self.page.waits {
+                    host.settings_pending(SETTINGS, self.page.pending());
+                } else {
+                    self.keep_settings(host);
+                }
+                host.render(SETTINGS, self.page.view());
+            }
+            return;
+        }
         let ctx = self.ctx(host);
         match event.panel.as_str() {
             PANEL => actions::panel_event(&ctx, event),
@@ -191,6 +254,8 @@ impl Plugin for Docker {
 
     fn settings_changed(&mut self, host: &Host, settings: &Settings) {
         rust_i18n::set_locale(&settings.locale);
+        self.page.french = settings.locale.starts_with("fr");
+        host.render(SETTINGS, self.page.view());
         let ctx = self.ctx(host);
         ctx.draw_all();
         ctx.draw_console();
@@ -216,6 +281,8 @@ fn console_event(ctx: &Ctx, event: &UiEvent) {
                 ScreenInput::Input { bytes } => session.write(&bytes),
                 ScreenInput::Resize { rows, cols } => session.resize(rows, cols),
                 ScreenInput::Scroll { lines } => session.scroll(lines),
+                // Selecting is the editor's own here (no search marks).
+                ScreenInput::Select { .. } | ScreenInput::Deselect => {}
             }
             console::OUTPUT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
