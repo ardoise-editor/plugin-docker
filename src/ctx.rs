@@ -71,6 +71,18 @@ impl Ctx {
         }
     }
 
+    /// The console as a tab among the files: opened, or brought in front.
+    pub fn show_console(&self) {
+        let title = format!("Docker {}", t!("docker.console"));
+        if let Err(e) = self.host.open_tab(CONSOLE, title) {
+            self.host.error(e.message);
+            return;
+        }
+        // Drawn at once; the editor says when it is shown.
+        self.lock().console_shown = true;
+        self.draw_console();
+    }
+
     /// A tab or a dialog.
     pub fn draw_view(&self, id: &str) {
         let app = self.lock();
@@ -293,8 +305,7 @@ impl Ctx {
                     app.consoles.push(ConsoleTab { title, session });
                     app.console = app.consoles.len() - 1;
                 }
-                self.host.show_panel(CONSOLE);
-                self.draw_console();
+                self.show_console();
             }
             Err(e) => self.host.error(e),
         }

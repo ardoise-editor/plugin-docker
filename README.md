@@ -45,7 +45,7 @@ A `compose.override.yml` beside a default compose file goes with it.
 
 ## The console
 
-Shells, logs, builds, pulls and Compose run in real terminals, one tab each, under the editor.
+Shells, logs, builds, pulls and Compose run in real terminals, one tab each, in a console tab among the files.
 
 ## Build
 

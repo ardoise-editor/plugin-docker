@@ -90,7 +90,7 @@ impl Plugin for Docker {
         }
         match command {
             "docker.show" => host.show_panel(PANEL),
-            "docker.console" => host.show_panel(CONSOLE),
+            "docker.console" => ctx.show_console(),
             "docker.run" => actions::open_run(&ctx, ""),
             "docker.pull" => actions::open_dialog(&ctx, DialogKind::Pull, |_| {}),
             "docker.cleanup" => actions::open_cleanup(&ctx),
@@ -164,15 +164,18 @@ impl Plugin for Docker {
 
     fn panel_closed(&mut self, host: &Host, panel: &str) {
         let ctx = self.ctx(host);
-        match panel {
-            PANEL => ctx.lock().panel_shown = false,
-            CONSOLE => ctx.lock().console_shown = false,
-            _ => {}
+        if panel == PANEL {
+            ctx.lock().panel_shown = false;
         }
     }
 
     fn tab_closed(&mut self, host: &Host, tab: &str) {
-        self.ctx(host).forget_view(tab);
+        let ctx = self.ctx(host);
+        if tab == CONSOLE {
+            ctx.lock().console_shown = false;
+            return;
+        }
+        ctx.forget_view(tab);
     }
 
     fn ui_event(&mut self, host: &Host, event: &UiEvent) {
