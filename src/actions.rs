@@ -1415,7 +1415,7 @@ pub fn panel_event(ctx: &Ctx, event: &UiEvent) {
             ctx.draw_panel();
             ctx.refresh();
         }
-        "console" => ctx.host.show_panel(crate::ctx::CONSOLE),
+        "console" => ctx.show_console(),
         "filter" => {
             ctx.lock().filter = event.text().unwrap_or_default().to_string();
             ctx.draw_panel();

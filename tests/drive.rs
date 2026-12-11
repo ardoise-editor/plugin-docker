@@ -348,13 +348,13 @@ fn the_plugin_drives_a_real_engine() {
     // The logs run in the console, in a real terminal.
     let row = format!("c:{id}");
     editor.press("docker", "ct.logs", json!({"item": row}));
-    editor.hears("ui/showPanel", "console");
+    editor.hears("editor/openTab", "console");
     editor.notify("panel/opened", json!({"panel": "console"}));
     editor.shows("console", "hello-from-the-box");
 
     // A shell in the container: what is typed runs in it.
     editor.press("docker", "ct.shell", json!({"item": row}));
-    editor.hears("ui/showPanel", "console");
+    editor.hears("editor/openTab", "console");
     let typed: Vec<u8> = b"echo shell-$((20+3))\n".to_vec();
     std::thread::sleep(Duration::from_millis(800));
     editor.press(
