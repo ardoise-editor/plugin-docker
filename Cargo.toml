@@ -1,6 +1,6 @@
 [package]
 name = "ardoise-docker"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2021"
 rust-version = "1.90"
 publish = false
@@ -12,14 +12,14 @@ name = "docker-plugin"
 path = "src/main.rs"
 
 [dependencies]
-ardoise-plugin = { git = "https://github.com/ardoise-editor/plugin-sdk", tag = "v0.19.0" }
+ardoise-plugin = { git = "https://github.com/ardoise-editor/plugin-sdk", tag = "v0.25.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rust-i18n = "3"
+rust-i18n = "4"
 portable-pty = "0.9.0"
 vt100 = "0.18.1"
 ureq = { version = "3", features = ["platform-verifier"] }
-base64 = "0.22"
+base64 = "0.23"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
