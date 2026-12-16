@@ -26,6 +26,8 @@ pub enum Object {
     Volume(String),
     Network(String),
     Registry(String),
+    Context(String),
+    Builder(String),
 }
 
 impl Object {
@@ -44,12 +46,14 @@ impl Object {
             "v" => Object::Volume(rest),
             "n" => Object::Network(rest),
             "r" => Object::Registry(rest),
+            "x" => Object::Context(rest),
+            "b" => Object::Builder(rest),
             _ => return None,
         })
     }
 }
 
-fn confirm(ctx: &Ctx, message: impl Into<String>) -> bool {
+pub fn confirm(ctx: &Ctx, message: impl Into<String>) -> bool {
     ctx.host.confirm(message).unwrap_or(false)
 }
 
@@ -133,11 +137,13 @@ pub fn open(ctx: &Ctx, object: &Object, part: &str) {
             let view = ObjectView {
                 kind,
                 name: name.clone(),
-                // A volume opens on what it holds.
+                // A volume opens on what it holds, a network on its drawing.
                 tab: if part == "inspect" {
                     "inspect"
-                } else {
+                } else if kind == ObjectKind::Volume {
                     "files"
+                } else {
+                    "graph"
                 }
                 .into(),
                 files: FilesView {
@@ -161,7 +167,7 @@ pub fn open(ctx: &Ctx, object: &Object, part: &str) {
                 View::Registry(view),
             );
         }
-        Object::Project(_) | Object::Service(..) => {}
+        Object::Project(_) | Object::Service(..) | Object::Context(_) | Object::Builder(_) => {}
     }
 }
 
@@ -206,6 +212,14 @@ pub fn open_dialog(ctx: &Ctx, kind: DialogKind, setup: impl FnOnce(&mut Form)) {
         DialogKind::Cleanup => ("dlg-clean", t!("docker.cleanup")),
         DialogKind::Login => ("dlg-login", t!("docker.registry_login")),
         DialogKind::Push(_) => ("dlg-push", t!("docker.push_to")),
+        DialogKind::Rename(_) => ("dlg-rename", t!("docker.rename")),
+        DialogKind::Update(_) => ("dlg-update", t!("docker.update")),
+        DialogKind::Profiles(_) => ("dlg-profiles", t!("docker.profiles")),
+        DialogKind::Context => ("dlg-context", t!("docker.new_context")),
+        DialogKind::Builder => ("dlg-builder", t!("docker.new_builder")),
+        DialogKind::Bake(_) => ("dlg-bake", t!("docker.bake")),
+        DialogKind::NewFile => ("dlg-newfile", t!("docker.new_file_title")),
+        DialogKind::Goto(_) => ("dlg-goto", t!("docker.go_to")),
     };
     let mut title = title.into_owned();
     if let DialogKind::File(path, line) = &kind {
@@ -225,12 +239,25 @@ pub fn open_dialog(ctx: &Ctx, kind: DialogKind, setup: impl FnOnce(&mut Form)) {
         }
     }
     let measure = kind == DialogKind::Cleanup;
+    let builders = matches!(kind, DialogKind::Build);
     let mut dialog = Dialog::new(kind);
     setup(&mut dialog.form);
     ctx.open_view(id.to_string(), title, View::Dialog(Box::new(dialog)));
     if measure {
         measure_cleanup(ctx);
     }
+    if builders {
+        ctx.load_builders();
+    }
+}
+
+/// The dialog of a new file, in the folder of the file the command was
+/// given on (else that of the file in front).
+pub fn open_new_file_in(ctx: &Ctx, file: Option<&Path>) {
+    if let Some(file) = file {
+        set_file(ctx, Some(file));
+    }
+    crate::features::open_new_file(ctx);
 }
 
 pub fn open_cleanup(ctx: &Ctx) {
@@ -430,7 +457,9 @@ fn container_action(ctx: &Ctx, verb: &str, key: &str) {
         "commit" => open_dialog(ctx, DialogKind::Commit(id.into()), |_| {}),
         "files" => open(ctx, &Object::Container(id.into()), "files"),
         "copy_id" => ctx.host.copy(id),
-        _ => {}
+        other => {
+            crate::features::container_verb(ctx, &container, other);
+        }
     }
 }
 
@@ -450,6 +479,7 @@ fn image_action(ctx: &Ctx, verb: &str, key: &str) {
     match verb {
         "run" => open_run(ctx, &reference),
         "layers" => open(ctx, &Object::Image(reference.clone()), "layers"),
+        "scan" => crate::features::scan(ctx, reference.clone()),
         "pull" => ctx.console(title("docker.pull"), words(&["pull", &reference]), None),
         "push" => open_push(ctx, &reference),
         "tag" => open_dialog(ctx, DialogKind::Tag(reference.clone()), |_| {}),
@@ -729,6 +759,16 @@ fn general_action(ctx: &Ctx, action: &str) -> bool {
         ),
         "cleanup" => open_cleanup(ctx),
         "rg.add" => open_dialog(ctx, DialogKind::Login, |_| {}),
+        "cx.new" => open_dialog(ctx, DialogKind::Context, |_| {}),
+        "bx.new" => open_dialog(ctx, DialogKind::Builder, |form| {
+            form.set("driver", "docker-container");
+            form.flag("bootstrap", true);
+        }),
+        "bx.bake" => crate::features::open_bake(ctx, None),
+        "newfile" => crate::features::open_new_file(ctx),
+        "dev.up" | "dev.rebuild" | "dev.shell" | "dev.stop" | "dev.remove" | "dev.open" => {
+            crate::features::dev_action(ctx, &action[4..]);
+        }
         _ => return false,
     }
     true
@@ -754,6 +794,7 @@ pub fn compose_of(data: &Data, project: &str, service: Option<&str>) -> Compose 
             .filter(|c| !c.dir.is_empty())
             .map(|c| PathBuf::from(&c.dir)),
         service: service.map(str::to_string),
+        ..Compose::default()
     }
 }
 
@@ -780,6 +821,11 @@ pub fn compose_file(path: &Path, service: Option<String>) -> Compose {
 }
 
 fn compose_action(ctx: &Ctx, verb: &str, compose: Compose) {
+    if verb == "profiles" {
+        crate::features::open_profiles(ctx, compose);
+        return;
+    }
+    let compose = crate::features::with_profiles(ctx, compose);
     let name = compose
         .service
         .clone()
@@ -855,10 +901,11 @@ pub fn set_file(ctx: &Ctx, path: Option<&Path>) {
     if let Some(file) = &file {
         ctx.host
             .set_run_marks(&file.path, file.targets.iter().map(|t| t.line).collect());
-        if file.kind == Kind::Dockerfile {
+        if matches!(file.kind, Kind::Dockerfile | Kind::Compose) {
             ctx.host
                 .set_completer(&file.path, Some(crate::complete::TRIGGERS));
         }
+        crate::features::diagnose(ctx, &file.path, file.kind);
     }
     // The images offered after `FROM` are those of the engine.
     let wanted = file.as_ref().is_some_and(|f| f.kind == Kind::Dockerfile) && !ctx.lock().loaded;
@@ -906,6 +953,10 @@ fn build_and_run(ctx: &Ctx, form: &Form) -> Result<(), String> {
     Ok(())
 }
 
+fn commands_bake(form: &Form) -> Result<Vec<String>, String> {
+    crate::buildx::bake(form)
+}
+
 /// A button on the file in front, for the target at `line` (none: the whole
 /// file).
 fn file_action(ctx: &Ctx, verb: &str, line: Option<usize>) {
@@ -916,6 +967,10 @@ fn file_action(ctx: &Ctx, verb: &str, line: Option<usize>) {
         open_dialog(ctx, DialogKind::File(file.path, None), |_| {});
         return;
     }
+    if verb == "goto" {
+        crate::features::open_goto(ctx, &file.path);
+        return;
+    }
     let target = line.and_then(|l| file.targets.iter().find(|t| t.line == l));
     match file.kind {
         Kind::Compose => {
@@ -923,8 +978,36 @@ fn file_action(ctx: &Ctx, verb: &str, line: Option<usize>) {
                 What::Service(name) => Some(name.clone()),
                 _ => None,
             });
+            if verb == "check" {
+                crate::features::check(ctx, &file.path);
+                return;
+            }
             compose_action(ctx, verb, compose_file(&file.path, service));
         }
+        Kind::Bake => {
+            let name = target.and_then(|t| match &t.what {
+                What::Service(name) => Some(name.clone()),
+                _ => None,
+            });
+            match verb {
+                "bake_options" => crate::features::open_bake(ctx, Some(file.path.clone())),
+                _ => {
+                    let mut form = Form::default();
+                    form.set("file", file.path.to_string_lossy());
+                    form.set("target", name.clone().unwrap_or_default());
+                    form.flag("print", verb == "bake_print");
+                    match commands_bake(&form) {
+                        Ok(args) => ctx.console(
+                            format!("bake {}", name.unwrap_or_default()),
+                            args,
+                            file.path.parent(),
+                        ),
+                        Err(e) => ctx.host.error(e),
+                    }
+                }
+            }
+        }
+        Kind::DevContainer => crate::features::dev_action(ctx, verb),
         Kind::Dockerfile => {
             // The last stage is what a build makes by itself.
             let last = file.targets.last().map(|t| t.line);
@@ -1117,6 +1200,16 @@ fn submit(
             ctx.console_chain(format!("{} {target}", t!("docker.push")), commands, None);
         }
         DialogKind::File(..) => return Ok(false),
+        DialogKind::Rename(_)
+        | DialogKind::Update(_)
+        | DialogKind::Profiles(_)
+        | DialogKind::Context
+        | DialogKind::Builder
+        | DialogKind::Bake(_)
+        | DialogKind::NewFile
+        | DialogKind::Goto(_) => {
+            return crate::features::submit(ctx, id, action, kind, form).unwrap_or(Ok(false));
+        }
     }
     Ok(true)
 }
@@ -1148,6 +1241,18 @@ fn dialog_event(ctx: &Ctx, id: &str, event: &UiEvent) {
     match action {
         "dlg.cancel" => ctx.close_view(id),
         "dlg.measure" => measure_cleanup(ctx),
+        "dlg.targets" => crate::features::load_targets(ctx),
+        "goto" => {
+            if let (DialogKind::Goto(path), Some(line)) =
+                (&kind, event.text().and_then(|l| l.parse::<usize>().ok()))
+            {
+                let path = path.clone();
+                ctx.close_view(id);
+                if let Err(e) = ctx.host.open_file(&path, Some(line + 1)) {
+                    ctx.host.error(e.message);
+                }
+            }
+        }
         "dlg.ok" | "dlg.create" | "dlg.build_run" | "dlg.add" if !busy => {
             match submit(ctx, id, action, &kind, &form) {
                 Ok(true) => ctx.close_view(id),
@@ -1430,24 +1535,37 @@ pub fn panel_event(ctx: &Ctx, event: &UiEvent) {
                 return;
             };
             // A row that holds others opens; one that doesn't, shows.
-            let holds = row.starts_with("g.") || row.starts_with("p:") || row.starts_with("s:");
+            let holds = ["g.", "p:", "s:", "ig:"].iter().any(|p| row.starts_with(p));
             if holds || how == TreeAction::Toggle {
-                {
+                let opened = {
                     let mut app = ctx.lock();
                     if !app.open.remove(row) {
                         app.open.insert(row.to_string());
+                        true
+                    } else {
+                        false
                     }
-                }
+                };
                 ctx.draw_panel();
+                if opened && row == "g.builders" {
+                    ctx.load_builders();
+                }
             } else if let Some(object) = Object::of_row(row) {
                 open(ctx, &object, "info");
             }
         }
-        "file.service" => {
-            let line = event.text().and_then(|l| l.parse().ok());
+        // A service of the file in front: a click shows what can be done
+        // with it, its ▶ runs it.
+        "file.services" => {
+            let line = event.tree_item().and_then(|(row, _)| row.parse().ok());
             let path = ctx.lock().file.as_ref().map(|f| f.path.clone());
             if let (Some(path), Some(line)) = (path, line) {
                 open_dialog(ctx, DialogKind::File(path, Some(line)), |_| {});
+            }
+        }
+        "svc.up" => {
+            if let Some(line) = event.menu_item().and_then(|l| l.parse().ok()) {
+                file_action(ctx, "up", Some(line));
             }
         }
         action => {
@@ -1497,6 +1615,8 @@ fn object_action(ctx: &Ctx, action: &str, object: &Object) {
             ctx.remove_volume(name.clone());
         }
         ("rg", Object::Registry(host)) => registry_action(ctx, verb, host),
+        ("cx", Object::Context(name)) => crate::features::context_action(ctx, verb, name),
+        ("bx", Object::Builder(name)) => crate::features::builder_action(ctx, verb, name),
         ("ne", Object::Network(name)) if verb == "remove" => {
             if !confirm(ctx, t!("docker.confirm_remove", name = name)) {
                 return;
@@ -1544,6 +1664,12 @@ pub fn view_event(ctx: &Ctx, id: &str, event: &UiEvent) {
             ctx.load_view(id);
         }
         "detail.refresh" => ctx.load_view(id),
+        "env.reveal" => {
+            if let Some(View::Container(v)) = ctx.lock().views.get_mut(id) {
+                v.reveal = !v.reveal;
+            }
+            ctx.draw_view(id);
+        }
         "ne.pick" => {
             if let Some(View::Object(v)) = ctx.lock().views.get_mut(id) {
                 v.picked = event.text().map(str::to_string);
@@ -1585,7 +1711,7 @@ pub fn view_event(ctx: &Ctx, id: &str, event: &UiEvent) {
 }
 
 /// Looks at the engine of another context. The tabs were about this one.
-fn switch_context(ctx: &Ctx, name: String) {
+pub fn switch_context(ctx: &Ctx, name: String) {
     let tabs: Vec<String> = ctx.lock().views.keys().cloned().collect();
     for tab in tabs {
         ctx.close_view(&tab);

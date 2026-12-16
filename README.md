@@ -10,9 +10,19 @@ A tree of the **Compose** projects (project → service → container), the othe
 - **Images**: pull, push, tag, run, layers, save to and load from an archive, remove.
 - **Volumes and networks**: create, inspect, remove; browse what a volume holds (below); connect a container to a network or disconnect it.
 - **Registries**: see below.
-- **Compose**: up, up with a build, recreate, start, stop, restart, logs, pull, build, scale, down (with or without the volumes and the built images).
+- **Compose**: up, up with a build, up and watch, `watch`, recreate, start, stop, restart, logs, pull, build, scale, down (with or without the volumes and the built images), and the **profiles** to start (`--profile`, kept per project).
+- **Builders** (`docker buildx`): the list with the driver, status and platforms; make one (`docker-container`, `kubernetes`, platforms…), use, inspect, clear its cache, remove; **Bake** a `docker-bake.hcl` (target, `--set`, `--load`, `--push`, `--print`).
+- **Contexts**: use one, make one (`ssh://user@host`, `tcp://…`, `unix://…`), remove one.
 
-A click on a container opens its tab: information (ports, networks, mounts, variables), **files**, processes, statistics and the whole `inspect`.
+A click on a container opens its tab: information (ports, networks, mounts, variables), **files**, processes, **live statistics** (CPU and memory curves of the last minutes, sampled every few seconds while the panel or the tab is shown: *Preferences › Plugins › Docker*, 0 turns it off), the **changes** of its file system (`docker diff`) and the whole `inspect`. A network opens on a **drawing** of its containers (their address, which are running, the other networks they join).
+
+The tree says when a healthcheck is **healthy**, **starting** or **unhealthy** (on a service and a project too, the worst one), and the editor is told when a container becomes unhealthy and when it recovers.
+
+More on a container: **open a published port in the browser** (the host is that of the engine: `localhost`, or the host of an `ssh://`/`tcp://` context) or copy its URL, **rename**, **update** the limits of a running one (restart policy, memory, CPUs, processes), **export** its file system to a tar. An image can be **scanned** for vulnerabilities (Docker Scout when `docker scout` is there, else Trivy).
+
+### Databases
+
+A container of a PostgreSQL, MySQL or MariaDB image (official variables read from the container) gives: a **SQL shell** (`psql` / `mysql` in the container; the password is read inside the container from its own variable, so it is on no command line), **Copy the connection URL** and **Save the connection as .env** (`DATABASE_URL=…`), to paste or import in the Database plugin. The port must be published. Plugins can't call each other: the hand-off is the URL.
 
 ## The files of a container
 
@@ -43,6 +53,23 @@ A `compose.override.yml` beside a default compose file goes with it.
 
 **Completion** in Dockerfiles (Ardoise 2.10+, as you type and on Ctrl+Space): instructions with what they do, their options and values (`--from=`, `--platform=`, `--mount=`…), after `FROM` the earlier stages, the images of the engine and common official ones, the variables of `ARG` and `ENV` after `$`, and the files of the build context after `COPY` and `ADD`.
 
+### Problems, completion, going to a definition
+
+- **Dockerfile**: a linter (unknown instruction, `FROM` first, unpinned or `latest` base, stages that don't exist, `apt-get` without `-y` / `--no-install-recommends` / list cleanup, `ADD` for `COPY`, `cd` in `RUN`, `sudo`, relative `WORKDIR`, `MAINTAINER`, secrets in `ENV`/`ARG`, a last `USER root`…), with quick fixes where one is safe.
+- **Compose**: the file is checked as it stands (undefined networks, volumes, secrets, services, a service that depends on itself, unquoted ports, `version:`, `latest`, unset `${VARIABLES}` compared with the `.env`) and by `docker compose config`, whose error is shown at its line.
+- **`devcontainer.json`** that is not JSON is told at its line.
+- The problems are published when the file is opened, saved, or becomes the active file (not while typing).
+- **Completion** in compose files: top-level keys, the keys of a service, of `build`, `healthcheck`, `deploy`, `develop`, `logging`, values (`restart`, `pull_policy`, conditions…), images of the engine, networks, volumes and secrets already defined, `${VARIABLES}` of the `.env`.
+- **Go to a definition** (button *Go to a definition…* or the command): services, networks, volumes, secrets and configs of a compose file, the stages and `ARG`s of a Dockerfile, the targets of a bake file. The editor gives a plugin no cursor position, so it is a list, not a ctrl-click.
+
+### New files
+
+The **New Docker file…** button (or the command) makes a Dockerfile (Node.js, Python, Go, Rust, Java, PHP, static site, plain), a compose file (web + PostgreSQL with an Adminer profile, MySQL, Redis, static site, an app with Compose Watch), a `.dockerignore`, or runs `docker init` in the console. It never overwrites a file.
+
+### Dev containers
+
+With a `.devcontainer/devcontainer.json` (or `.devcontainer.json`) in the first open folder that has one, the panel shows the **Dev Container**: start, rebuild from scratch, shell, stop, remove. Images, Dockerfiles, compose services, mounts, `forwardPorts`, `containerEnv`, `remoteUser`, `runArgs` and the lifecycle commands are done by the plugin. **Features** need the `devcontainer` command (`@devcontainers/cli`); without it they are left out, and the plugin says so.
+
 ## The console
 
 Shells, logs, builds, pulls and Compose run in real terminals, one tab each, in a console tab among the files.
@@ -61,3 +88,13 @@ Then in Ardoise: **Preferences › Plugins › Link a folder…** and pick this 
 ## License
 
 MIT
+
+## Interface (1.3.0)
+
+- Barre du haut : actualiser, console, et un bouton « + » (nouveau conteneur, image, volume, réseau, fichier Docker, registre, nettoyage).
+- Arbre : état `●`/`○`/`‖`, pastille de santé seulement si anormale (malsain, démarrage), CPU · RAM d'un conteneur qui tourne, images regroupées par dépôt, filtre qui masque les groupes vides.
+- Fichier ouvert : carte avec Up / Down (menus déroulants), vérification (`docker compose config -q`), services avec ▶, liste des problèmes du lint.
+- Menus par intention, pictos, entrées destructives en rouge en fin de groupe, entrées inutilisables grisées.
+- Détail : cartes en deux colonnes, secrets masqués (bouton Afficher), cartes de statistiques avec courbes.
+
+Les limites de l'éditeur rencontrées sont notées dans `LIMITES.md`.

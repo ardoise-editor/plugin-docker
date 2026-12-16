@@ -4,17 +4,27 @@
 //! gutter of Dockerfiles and compose files. It drives the `docker` command.
 
 mod actions;
+mod buildx;
 mod commands;
 mod complete;
+mod composefile;
 mod console;
 mod ctx;
+mod db;
+mod devcontainer;
 mod dockerfile;
+mod dockerlint;
 mod engine;
+mod features;
 mod files;
+mod graph;
+mod ports;
 mod registry;
 mod settings;
 mod snapshot;
 mod state;
+mod stats;
+mod templates;
 mod ui;
 
 use std::path::{Path, PathBuf};
@@ -63,6 +73,12 @@ impl Plugin for Docker {
         {
             let mut app = ctx.lock();
             app.data_dir = params.data_dir.clone();
+            app.dark = params.settings.dark;
+            app.workspace = params.workspace.clone();
+            app.profiles = std::fs::read_to_string(params.data_dir.join("profiles.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
             self.page.french = params.settings.locale.starts_with("fr");
             self.page.load(&params.data_dir);
             let read = |name: &str| std::fs::read_to_string(params.data_dir.join(name)).ok();
@@ -79,13 +95,18 @@ impl Plugin for Docker {
                 .filter(|(path, _)| path.is_file())
                 .collect();
         }
+        features::refresh_dev(&ctx);
         ctx.tick();
     }
 
     fn command(&mut self, host: &Host, command: &str, context: &Context) {
         let ctx = self.ctx(host);
         // A dialog on the engine needs what it lists.
-        if matches!(command, "docker.run" | "docker.cleanup") && !ctx.lock().loaded {
+        if matches!(
+            command,
+            "docker.run" | "docker.cleanup" | "docker.devcontainer"
+        ) && !ctx.lock().loaded
+        {
             ctx.reload();
         }
         match command {
@@ -94,6 +115,23 @@ impl Plugin for Docker {
             "docker.run" => actions::open_run(&ctx, ""),
             "docker.pull" => actions::open_dialog(&ctx, DialogKind::Pull, |_| {}),
             "docker.cleanup" => actions::open_cleanup(&ctx),
+            "docker.create_file" => actions::open_new_file_in(&ctx, context.file.as_deref()),
+            "docker.goto" => {
+                actions::set_file(&ctx, context.file.as_deref());
+                let path = ctx.lock().file.as_ref().map(|f| f.path.clone());
+                match path {
+                    Some(path) => features::open_goto(&ctx, &path),
+                    None => host.error(t!("docker.not_docker_file")),
+                }
+            }
+            "docker.devcontainer" => {
+                features::refresh_dev(&ctx);
+                host.show_panel(PANEL);
+                if ctx.lock().dev.is_none() {
+                    host.error(t!("docker.no_dev"));
+                }
+            }
+            "docker.bake" => features::open_bake(&ctx, None),
             "docker.file" => {
                 actions::set_file(&ctx, context.file.as_deref());
                 let path = ctx.lock().file.as_ref().map(|f| f.path.clone());
@@ -214,6 +252,9 @@ impl Plugin for Docker {
         if dockerfile::kind(path).is_some() {
             actions::set_file(&ctx, Some(path));
         }
+        if devcontainer::is_config(path) {
+            features::refresh_dev(&ctx);
+        }
     }
 
     fn completion(
@@ -223,7 +264,12 @@ impl Plugin for Docker {
     ) -> Result<Completions, String> {
         // No panel: a file of the editor.
         let path = Path::new(&params.editor);
-        if !params.panel.is_empty() || dockerfile::kind(path) != Some(dockerfile::Kind::Dockerfile)
+        let kind = dockerfile::kind(path);
+        if !params.panel.is_empty()
+            || !matches!(
+                kind,
+                Some(dockerfile::Kind::Dockerfile | dockerfile::Kind::Compose)
+            )
         {
             return Ok(Completions::default());
         }
@@ -237,12 +283,26 @@ impl Plugin for Docker {
             .map(|i| i.reference())
             .collect();
         let folder = path.parent().unwrap_or(Path::new("."));
+        if kind == Some(dockerfile::Kind::Compose) {
+            return Ok(composefile::complete(
+                &params.text,
+                params.offset,
+                &images,
+                folder,
+            ));
+        }
         Ok(complete::complete(
             &params.text,
             params.offset,
             &images,
             folder,
         ))
+    }
+
+    fn workspace_changed(&mut self, host: &Host, folders: &[PathBuf]) {
+        let ctx = self.ctx(host);
+        ctx.lock().workspace = folders.to_vec();
+        features::refresh_dev(&ctx);
     }
 
     fn run_mark_clicked(&mut self, host: &Host, path: &Path, line: usize) {
@@ -260,6 +320,7 @@ impl Plugin for Docker {
         self.page.french = settings.locale.starts_with("fr");
         host.render(SETTINGS, self.page.view());
         let ctx = self.ctx(host);
+        ctx.lock().dark = settings.dark;
         ctx.draw_all();
         ctx.draw_console();
     }

@@ -7,9 +7,19 @@ use std::path::Path;
 pub enum Kind {
     Dockerfile,
     Compose,
+    /// `docker-bake.hcl` or `docker-bake.json`.
+    Bake,
+    /// `devcontainer.json`.
+    DevContainer,
 }
 
 pub fn kind(path: &Path) -> Option<Kind> {
+    if crate::buildx::is_bake(path) {
+        return Some(Kind::Bake);
+    }
+    if crate::devcontainer::is_config(path) {
+        return Some(Kind::DevContainer);
+    }
     let name = path.file_name()?.to_str()?.to_ascii_lowercase();
     let yaml = name.ends_with(".yml") || name.ends_with(".yaml");
     let compose = ["compose", "docker-compose"].iter().any(|base| {
@@ -51,6 +61,21 @@ pub fn targets(kind: Kind, text: &str) -> Vec<Target> {
     match kind {
         Kind::Dockerfile => stages(text),
         Kind::Compose => services(text),
+        Kind::Bake => crate::buildx::targets_in(text)
+            .into_iter()
+            .map(|(line, name)| Target {
+                line,
+                what: What::Service(name),
+            })
+            .collect(),
+        // One mark, on the first line: the whole configuration.
+        Kind::DevContainer => vec![Target {
+            line: text
+                .lines()
+                .position(|l| l.trim_start().starts_with('{'))
+                .unwrap_or(0),
+            what: What::All,
+        }],
     }
 }
 
@@ -177,9 +202,28 @@ mod tests {
             "Dockerfile.dockerignore",
             "dockerfiles.md",
             "compose.json",
+            "bake.hcl",
+            "package.json",
         ] {
             assert_eq!(kind(Path::new(name)), None, "{name}");
         }
+        for (name, expected) in [
+            ("docker-bake.hcl", Kind::Bake),
+            ("docker-bake.override.json", Kind::Bake),
+            ("devcontainer.json", Kind::DevContainer),
+            (".devcontainer.json", Kind::DevContainer),
+        ] {
+            assert_eq!(kind(Path::new(name)), Some(expected), "{name}");
+        }
+    }
+
+    #[test]
+    fn bake_targets_and_the_dev_container_have_their_marks() {
+        let found = targets(Kind::Bake, "group \"default\" {\n}\ntarget \"app\" {\n}\n");
+        assert_eq!(found[1].line, 2);
+        assert_eq!(found[1].what, What::Service("app".into()));
+        let found = targets(Kind::DevContainer, "// c\n{\n \"image\": \"x\"\n}\n");
+        assert_eq!((found[0].line, &found[0].what), (1, &What::All));
     }
 
     #[test]

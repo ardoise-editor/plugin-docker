@@ -2,6 +2,7 @@
 
 mod detail;
 mod dialog;
+pub mod format;
 mod panel;
 mod registry;
 

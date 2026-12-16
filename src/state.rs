@@ -10,6 +10,7 @@ use ardoise_plugin::ui::GridSelection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::buildx::Builder;
 use crate::commands::Form;
 use crate::console::Session;
 use crate::dockerfile::{Kind, Target};
@@ -24,6 +25,8 @@ pub struct Data {
     pub volumes: Vec<Volume>,
     pub networks: Vec<Network>,
     pub contexts: Vec<DockerContext>,
+    /// Listed only when they are looked at.
+    pub builders: Vec<Builder>,
     /// The registries `docker` is logged in to.
     pub logged_in: BTreeSet<String>,
 }
@@ -36,6 +39,7 @@ impl Data {
             volumes: cli.volumes()?,
             networks: cli.networks()?,
             contexts: cli.contexts().unwrap_or_default(),
+            builders: Vec::new(),
             logged_in: crate::registry::logged_in().into_keys().collect(),
         };
         data.containers.sort_by(|a, b| a.name.cmp(&b.name));
@@ -93,6 +97,8 @@ pub struct ContainerView {
     /// `docker top`, `docker stats`: the titles, then a row a line.
     pub table: Option<(Vec<String>, Vec<Vec<String>>)>,
     pub files: FilesView,
+    /// The values of the secrets are shown, not hidden.
+    pub reveal: bool,
     pub error: String,
 }
 
@@ -141,6 +147,20 @@ pub enum DialogKind {
     Login,
     /// An image to send to a registry.
     Push(String),
+    Rename(String),
+    Update(String),
+    /// The profiles of a Compose project or file.
+    Profiles(crate::commands::Compose),
+    /// A new context of the engine.
+    Context,
+    /// A new builder.
+    Builder,
+    /// A bake file, run.
+    Bake(PathBuf),
+    /// A new Dockerfile, compose file or `.dockerignore`.
+    NewFile,
+    /// What a file defines, to go to.
+    Goto(PathBuf),
 }
 
 /// A tab on a registry.
@@ -179,6 +199,9 @@ pub struct Dialog {
     pub preview: Option<Preview>,
     /// What the cleanup said.
     pub report: String,
+    /// What the engine or the file offers to choose from (profiles,
+    /// targets).
+    pub choices: Vec<String>,
 }
 
 impl Dialog {
@@ -190,6 +213,7 @@ impl Dialog {
             busy: false,
             preview: None,
             report: String::new(),
+            choices: Vec::new(),
         }
     }
 }
@@ -259,6 +283,15 @@ impl Place {
     }
 }
 
+/// Something wrong in a Docker file, as the editor was told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    /// From 1.
+    pub line: usize,
+    pub message: String,
+    pub error: bool,
+}
+
 /// The Docker file in front.
 #[derive(Debug, Clone)]
 pub struct DockerFile {
@@ -292,6 +325,17 @@ pub struct App {
     pub watcher: Option<Child>,
     /// Counts the listings asked: only the last one is kept.
     pub asked: u64,
+    /// What `docker stats` measured, to draw curves with.
+    pub load: crate::stats::Load,
+    pub dark: bool,
+    /// The folders open in the editor.
+    pub workspace: Vec<PathBuf>,
+    /// The profiles chosen for each Compose project (by its first file).
+    pub profiles: BTreeMap<String, Vec<String>>,
+    /// The dev container of the first folder, or why it can't be read.
+    pub dev: Option<Result<crate::devcontainer::Config, String>>,
+    /// What is wrong in the Docker files seen, by file.
+    pub problems: BTreeMap<PathBuf, Vec<Problem>>,
 }
 
 impl App {

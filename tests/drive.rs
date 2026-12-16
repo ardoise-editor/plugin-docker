@@ -553,6 +553,15 @@ fn the_plugin_drives_a_real_engine() {
 
     volumes(&mut editor, &prefix, &mut made_things);
     registries(&mut editor, &prefix, &mut made_things, &data);
+    more(
+        &mut editor,
+        &prefix,
+        &name,
+        &id,
+        &project,
+        &dockerfile,
+        &compose,
+    );
 
     // Stopped from the tree.
     editor.press("docker", "ct.stop", json!({"item": format!("c:{id}")}));
@@ -750,4 +759,525 @@ fn registries(editor: &mut Editor, prefix: &str, made: &mut Made, data: &Path) {
         !std::fs::read_to_string(&config).unwrap().contains(&host)
     });
     editor.yes = false;
+}
+
+/// What came with the version 1.3: what the engine shows of a container, the
+/// problems of the files, the profiles, the contexts, the dev container.
+fn more(
+    editor: &mut Editor,
+    prefix: &str,
+    name: &str,
+    id: &str,
+    project: &Path,
+    dockerfile: &Path,
+    compose: &Path,
+) {
+    // What a container changed in its files: a tab of its own.
+    docker(&["exec", name, "sh", "-c", "echo x > /changed-by-the-test"]);
+    editor.press("docker", "ct.changes", json!({"item": format!("c:{id}")}));
+    let tab = format!("ct-{}", &id[..12]);
+    editor.hears("editor/openTab", "ct-");
+    editor.press(&tab, "detail.tab", json!("changes"));
+    editor.shows(&tab, "/changed-by-the-test");
+
+    // Its limits are changed while it runs.
+    editor.press("docker", "ct.update", json!({"item": format!("c:{id}")}));
+    editor.hears("editor/openTab", "dlg-update");
+    editor.press("dlg-update", "dlg.ok", Value::Null);
+    editor.shows("dlg-update", "Fill in at least one limit");
+    editor.press("dlg-update", "f.pids_limit", json!("321"));
+    editor.press("dlg-update", "dlg.ok", Value::Null);
+    editor.engine_until("the limit to be set", || {
+        docker(&["inspect", "--format", "{{.HostConfig.PidsLimit}}", name]).1 == "321"
+    });
+
+    // And it is renamed.
+    let renamed = format!("{prefix}-renamed");
+    editor.press("docker", "ct.rename", json!({"item": format!("c:{id}")}));
+    editor.hears("editor/openTab", "dlg-rename");
+    editor.press("dlg-rename", "f.name", json!(renamed));
+    editor.press("dlg-rename", "dlg.ok", Value::Null);
+    editor.engine_until("the new name", || docker(&["inspect", &renamed]).0);
+    assert!(docker(&["rename", &renamed, name]).0);
+
+    // The problems of a Dockerfile are told to the editor, with a fix.
+    std::fs::write(
+        dockerfile,
+        format!("FROM {IMAGE}\nMAINTAINER me\nRUN apt-get install curl\n"),
+    )
+    .unwrap();
+    editor.notify("event/activeFileChanged", json!({"path": dockerfile}));
+    let told = editor.hears("diagnostics/publish", "maintainer");
+    assert!(told.to_string().contains("apt-yes"), "{told}");
+    std::fs::write(dockerfile, format!("FROM {IMAGE}\nCMD [\"true\"]\n")).unwrap();
+
+    // So are those of a compose file, from the engine itself.
+    let broken = project.join("compose.broken.yml");
+    std::fs::write(
+        &broken,
+        "services:\n  web:\n    image: busybox\n    networks: [nowhere]\n",
+    )
+    .unwrap();
+    editor.notify("event/activeFileChanged", json!({"path": broken}));
+    editor.hears("diagnostics/publish", "nowhere");
+
+    // The profiles of a project are kept and given to its commands.
+    let profiled = project.join("compose.profiled.yml");
+    std::fs::write(
+        &profiled,
+        format!(
+            "services:\n  tool:\n    image: {IMAGE}\n    profiles: [debug]\n    command: sleep 5\n"
+        ),
+    )
+    .unwrap();
+    editor.notify("event/activeFileChanged", json!({"path": profiled}));
+    editor.press("docker", "file.profiles", Value::Null);
+    editor.hears("editor/openTab", "dlg-profiles");
+    editor.shows("dlg-profiles", "debug");
+    editor.press("dlg-profiles", "b.profile:debug", json!(true));
+    editor.press("dlg-profiles", "dlg.ok", Value::Null);
+    editor.hears("window/notify", "Profiles: debug");
+    let kept = std::fs::read_to_string(editor_data(editor, project).join("profiles.json"))
+        .unwrap_or_default();
+    assert!(kept.contains("debug"), "{kept}");
+
+    // A context is made, listed, and removed.
+    let context = format!("{prefix}-ctx");
+    editor.press("docker", "cx.new", Value::Null);
+    editor.hears("editor/openTab", "dlg-context");
+    editor.press("dlg-context", "f.name", json!(context));
+    editor.press("dlg-context", "f.host", json!("not an endpoint"));
+    editor.press("dlg-context", "dlg.ok", Value::Null);
+    editor.shows("dlg-context", "is not an endpoint");
+    editor.press(
+        "dlg-context",
+        "f.host",
+        json!("ssh://nobody@example.invalid"),
+    );
+    editor.press("dlg-context", "dlg.ok", Value::Null);
+    // The editor has a configuration of its own: its contexts are there.
+    let own_config = editor_data(editor, project).join("docker-config");
+    let own = |args: &[&str]| {
+        Command::new("docker")
+            .args(args)
+            .env("DOCKER_CONFIG", &own_config)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    editor.engine_until("the context", || own(&["context", "inspect", &context]));
+    editor.yes = true;
+    editor.press(
+        "docker",
+        "cx.remove",
+        json!({"item": format!("x:{context}")}),
+    );
+    editor.engine_until("the context to go", || {
+        !own(&["context", "inspect", &context])
+    });
+    editor.yes = false;
+
+    // A dev container comes up from its file, and goes.
+    let _ = compose;
+    let work = project.join("dev");
+    std::fs::create_dir_all(work.join(".devcontainer")).unwrap();
+    let config = work.join(".devcontainer/devcontainer.json");
+    std::fs::write(
+        &config,
+        format!(
+            "{{ // a comment\n \"name\": \"{prefix}-dev\", \"image\": \"{IMAGE}\", \"overrideCommand\": true, }}"
+        ),
+    )
+    .unwrap();
+    editor.notify("event/workspaceChanged", json!({"folders": [work]}));
+    editor.notify("event/fileSaved", json!({"path": config}));
+    editor.press("docker", "dev.up", Value::Null);
+    editor.hears("editor/openTab", "console");
+    let label = format!("label=devcontainer.local_folder={}", work.display());
+    let found = move || docker(&["ps", "-q", "--filter", &label]).1;
+    editor.engine_until("the dev container", || !found().is_empty());
+    editor.press("docker", "refresh", Value::Null);
+    editor.shows("docker", "Rebuild from scratch");
+    editor.shows("docker", "Running");
+    editor.yes = true;
+    editor.press("docker", "dev.remove", Value::Null);
+    editor.engine_until("the dev container to go", || found().is_empty());
+    editor.yes = false;
+
+    // An image is scanned: without a scanner, it says so.
+    if docker(&["scout", "version"]).0 {
+        eprintln!("docker scout is there: the no-scanner answer is not tried");
+    } else if !Command::new("sh")
+        .args(["-c", "command -v trivy"])
+        .output()
+        .unwrap()
+        .status
+        .success()
+    {
+        editor.press("docker", "im.scan", json!({"item": format!("i:{IMAGE}")}));
+        editor.hears("window/notify", "No scanner found");
+    }
+
+    // The builders are listed when their group opens.
+    editor.press(
+        "docker",
+        "tree",
+        json!({"item": "g.builders", "kind": "click"}),
+    );
+    editor.shows("docker", "docker · running");
+
+    // A network is drawn with its containers.
+    let net = format!("{prefix}-graph");
+    assert!(docker(&["network", "create", &net]).0);
+    let member = format!("{prefix}-onnet");
+    assert!(
+        docker(&[
+            "run",
+            "-d",
+            "--name",
+            &member,
+            "--network",
+            &net,
+            IMAGE,
+            "sleep",
+            "60"
+        ])
+        .0
+    );
+    editor.press("docker", "refresh", Value::Null);
+    editor.shows("docker", &net);
+    editor.press("docker", "open", json!({"item": format!("n:{net}")}));
+    let tab = format!("net-{net}");
+    editor.hears("editor/openTab", &net);
+    editor.shows(&tab, "<svg");
+    editor.shows(&tab, &member);
+    docker(&["rm", "-f", &member]);
+    docker(&["network", "rm", &net]);
+
+    // A new file is made from a model, and never over another.
+    editor.press("docker", "newfile", Value::Null);
+    editor.hears("editor/openTab", "dlg-newfile");
+    editor.press("dlg-newfile", "f.folder", json!(project));
+    editor.press("dlg-newfile", "f.name", json!("made.Dockerfile"));
+    editor.press("dlg-newfile", "dlg.ok", Value::Null);
+    editor.hears("editor/openFile", "made.Dockerfile");
+    assert!(
+        std::fs::read_to_string(project.join("made.Dockerfile"))
+            .unwrap()
+            .starts_with("FROM")
+            || std::fs::read_to_string(project.join("made.Dockerfile"))
+                .unwrap()
+                .contains("FROM")
+    );
+    editor.press("docker", "newfile", Value::Null);
+    editor.hears("editor/openTab", "dlg-newfile");
+    editor.press("dlg-newfile", "f.folder", json!(project));
+    editor.press("dlg-newfile", "f.name", json!("made.Dockerfile"));
+    editor.press("dlg-newfile", "dlg.ok", Value::Null);
+    editor.shows("dlg-newfile", "already exists");
+    editor.press("dlg-newfile", "dlg.cancel", Value::Null);
+}
+
+fn editor_data(_editor: &Editor, project: &Path) -> PathBuf {
+    project.parent().unwrap().join("data")
+}
+
+// ── The screens, as the editor is told to draw them ────────────────────
+
+impl Editor {
+    /// Lets the plugin answer for a while.
+    fn settle(&mut self, ms: u64) {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            self.pump(Duration::from_millis(50));
+        }
+    }
+
+    /// Writes what the panels show now, one file a panel.
+    fn dump(&mut self, dir: &Path, tag: &str, only: &[&str]) {
+        self.settle(1500);
+        for (panel, json) in &self.views {
+            if only.is_empty() || only.iter().any(|o| panel.starts_with(o)) {
+                std::fs::write(dir.join(format!("{tag}.{panel}.json")), json).unwrap();
+            }
+        }
+    }
+}
+
+/// Opt in (`ARDOISE_DUMP=/some/folder`): drives the plugin on the demo
+/// projects and keeps what it asks the editor to draw, screen by screen.
+#[test]
+fn dump_the_screens() {
+    let Some(dir) = std::env::var_os("ARDOISE_DUMP").map(PathBuf::from) else {
+        return;
+    };
+    let demo = PathBuf::from(std::env::var("ARDOISE_DEMO").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let (bin, data) = (work.path().join("bin"), work.path().join("data"));
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::create_dir(&data).unwrap();
+    guarded_docker(&bin);
+    let stack = demo.join("node-compose");
+    let up = Command::new("docker")
+        .args(["compose", "up", "-d", "--build"])
+        .current_dir(&stack)
+        .status()
+        .unwrap();
+    assert!(up.success());
+
+    let mut e = Editor::start(&data, &bin);
+    e.notify(
+        "event/workspaceChanged",
+        json!({"folders": [stack, demo.join("node-docker")]}),
+    );
+    e.notify("panel/opened", json!({"panel": "docker"}));
+    e.press("docker", "refresh", Value::Null);
+    e.settle(4000);
+    e.dump(&dir, "01-panel-collapsed", &["docker"]);
+    for group in [
+        "p:node-compose",
+        "s:node-compose/web",
+        "s:node-compose/db",
+        "g.builders",
+        "g.contexts",
+        "g.containers",
+        "g.images",
+        "g.volumes",
+        "g.networks",
+        "g.registries",
+    ] {
+        e.press("docker", "tree", json!({"item": group, "kind": "toggle"}));
+        e.settle(300);
+    }
+    e.dump(&dir, "02-panel-open", &["docker"]);
+
+    // The files of the editor, one after the other.
+    for (n, (file, name)) in [
+        (stack.join("compose.yaml"), "compose"),
+        (stack.join("compose.broken.yaml"), "compose-broken"),
+        (demo.join("node-docker/Dockerfile"), "dockerfile"),
+        (demo.join("node-docker/Dockerfile.bad"), "dockerfile-bad"),
+        (
+            stack.join(".devcontainer/devcontainer.json"),
+            "devcontainer",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        e.notify("event/activeFileChanged", json!({"path": file}));
+        e.dump(&dir, &format!("03{n}-file-{name}"), &["docker"]);
+    }
+    e.notify(
+        "event/activeFileChanged",
+        json!({"path": stack.join("compose.yaml")}),
+    );
+    e.settle(500);
+
+    // The dialogs.
+    let id_of = |service: &str| {
+        docker(&[
+            "ps",
+            "-q",
+            "--filter",
+            &format!("label=com.docker.compose.service={service}"),
+            "--filter",
+            "label=com.docker.compose.project=node-compose",
+        ])
+        .1
+    };
+    let web = id_of("web");
+    let db = id_of("db");
+    let image = "node-compose-web";
+    let dialog = |e: &mut Editor, tag: &str, action: &str, item: Value, panel: &str| {
+        e.press("docker", action, item);
+        e.dump(&dir, tag, &[panel]);
+        e.press(panel, "dlg.cancel", Value::Null);
+        e.settle(200);
+    };
+    dialog(&mut e, "10-dlg-run", "ct.new", Value::Null, "dlg-run");
+    dialog(
+        &mut e,
+        "11-dlg-pull",
+        "im.pull_new",
+        Value::Null,
+        "dlg-pull",
+    );
+    dialog(&mut e, "12-dlg-volume", "vo.new", Value::Null, "dlg-volume");
+    dialog(
+        &mut e,
+        "13-dlg-network",
+        "ne.new",
+        Value::Null,
+        "dlg-network",
+    );
+    // The cleanup measures first: the figures are what the screen is about.
+    e.press("docker", "cleanup", Value::Null);
+    e.shows("dlg-clean", "Build Cache");
+    e.dump(&dir, "14-dlg-cleanup", &["dlg-clean"]);
+    e.press("dlg-clean", "dlg.cancel", Value::Null);
+    e.settle(200);
+    dialog(&mut e, "15-dlg-login", "rg.add", Value::Null, "dlg-login");
+    dialog(
+        &mut e,
+        "16-dlg-context",
+        "cx.new",
+        Value::Null,
+        "dlg-context",
+    );
+    dialog(
+        &mut e,
+        "17-dlg-builder",
+        "bx.new",
+        Value::Null,
+        "dlg-builder",
+    );
+    dialog(
+        &mut e,
+        "18-dlg-newfile",
+        "newfile",
+        Value::Null,
+        "dlg-newfile",
+    );
+    dialog(
+        &mut e,
+        "19-dlg-exec",
+        "ct.exec",
+        json!({"item": format!("c:{web}")}),
+        "dlg-exec",
+    );
+    dialog(
+        &mut e,
+        "20-dlg-commit",
+        "ct.commit",
+        json!({"item": format!("c:{web}")}),
+        "dlg-commit",
+    );
+    dialog(
+        &mut e,
+        "21-dlg-rename",
+        "ct.rename",
+        json!({"item": format!("c:{web}")}),
+        "dlg-rename",
+    );
+    dialog(
+        &mut e,
+        "22-dlg-update",
+        "ct.update",
+        json!({"item": format!("c:{web}")}),
+        "dlg-update",
+    );
+    dialog(
+        &mut e,
+        "23-dlg-tag",
+        "im.tag",
+        json!({"item": format!("i:{image}:latest")}),
+        "dlg-tag",
+    );
+    dialog(
+        &mut e,
+        "24-dlg-push",
+        "im.push",
+        json!({"item": format!("i:{image}:latest")}),
+        "dlg-push",
+    );
+    dialog(
+        &mut e,
+        "25-dlg-profiles",
+        "file.profiles",
+        Value::Null,
+        "dlg-profiles",
+    );
+    dialog(
+        &mut e,
+        "26-dlg-file-compose",
+        "file.more",
+        Value::Null,
+        "dlg-file",
+    );
+    dialog(&mut e, "27-dlg-goto", "file.goto", Value::Null, "dlg-goto");
+    e.notify(
+        "event/activeFileChanged",
+        json!({"path": demo.join("node-docker/Dockerfile")}),
+    );
+    e.settle(500);
+    dialog(
+        &mut e,
+        "28-dlg-file-dockerfile",
+        "file.more",
+        Value::Null,
+        "dlg-file",
+    );
+    dialog(
+        &mut e,
+        "29-dlg-build",
+        "file.build_options",
+        Value::Null,
+        "dlg-build",
+    );
+    dialog(
+        &mut e,
+        "30-dlg-goto-dockerfile",
+        "file.goto",
+        Value::Null,
+        "dlg-goto",
+    );
+
+    // The tabs of a container, an image, a volume, a network.
+    for (tag, item, panel, tabs) in [
+        (
+            "40-container-web",
+            format!("c:{web}"),
+            "ct-",
+            vec!["info", "files", "top", "stats", "changes", "inspect"],
+        ),
+        ("41-container-db", format!("c:{db}"), "ct-", vec!["info"]),
+        (
+            "42-image",
+            format!("i:{image}:latest"),
+            "im-",
+            vec!["info", "layers", "inspect"],
+        ),
+        (
+            "43-volume",
+            "v:node-compose_dbdata".to_string(),
+            "vol-",
+            vec!["files", "inspect"],
+        ),
+        (
+            "44-network",
+            "n:node-compose_default".to_string(),
+            "net-",
+            vec!["graph", "inspect"],
+        ),
+    ] {
+        e.press("docker", "open", json!({"item": item}));
+        e.settle(1500);
+        let tab = e
+            .views
+            .keys()
+            .find(|k| k.starts_with(panel) && (tag != "41-container-db" || !k.contains(&web[..12])))
+            .cloned();
+        if let Some(tab) = tab {
+            for t in tabs {
+                e.press(&tab, "detail.tab", json!(t));
+                e.settle(3500);
+                e.dump(&dir, &format!("{tag}-{t}"), &[&tab]);
+            }
+            e.notify("tab/closed", json!({"panel": tab}));
+        }
+    }
+
+    // The console: logs of the web service.
+    e.press("docker", "ct.logs", json!({"item": format!("c:{web}")}));
+    e.settle(3000);
+    e.dump(&dir, "50-console-logs", &["console"]);
+
+    // The settings page.
+    e.notify("panel/opened", json!({"panel": "settings"}));
+    e.settle(500);
+    e.dump(&dir, "60-settings", &["settings"]);
+    e.send(Message::request(990, "shutdown", Value::Null));
 }

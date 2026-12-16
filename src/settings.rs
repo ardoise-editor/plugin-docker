@@ -15,10 +15,13 @@ pub struct Spec {
     pub values: &'static [u64],
     /// What follows the number, in English and in French.
     pub unit: (&'static str, &'static str),
+    /// What the number 0 is called, when it means something (empty: it is a
+    /// number like the others).
+    pub zero: (&'static str, &'static str),
     pub default: u64,
 }
 
-pub const SPECS: [Spec; 2] = [
+pub const SPECS: [Spec; 3] = [
     Spec {
         id: "short_secs",
         title: ("Wait for a command", "Attente d'une commande"),
@@ -28,6 +31,7 @@ pub const SPECS: [Spec; 2] = [
         ),
         values: &[10, 30, 60, 120, 300],
         unit: ("seconds", "secondes"),
+        zero: ("", ""),
         default: 30,
     },
     Spec {
@@ -39,12 +43,35 @@ pub const SPECS: [Spec; 2] = [
         ),
         values: &[5, 15, 30, 60],
         unit: ("minutes", "minutes"),
+        zero: ("", ""),
         default: 15,
+    },
+    Spec {
+        id: "stats_secs",
+        title: ("Live statistics", "Statistiques en direct"),
+        help: (
+            "How often the CPU and the memory of the running containers are measured, for the panel and the statistics tab. Measuring only goes on while one of them is open.",
+            "À quelle fréquence le CPU et la mémoire des conteneurs qui tournent sont mesurés, pour le panneau et l'onglet des statistiques. La mesure ne se fait que si l'un des deux est ouvert.",
+        ),
+        values: &[0, 2, 3, 5, 10, 30],
+        unit: ("seconds", "secondes"),
+        zero: ("Off", "Désactivées"),
+        default: 5,
     },
 ];
 
+const COUNT: usize = SPECS.len();
+
 const NOTHING: u64 = u64::MAX;
-static NOW: [AtomicU64; 2] = [const { AtomicU64::new(NOTHING) }; 2];
+static NOW: [AtomicU64; COUNT] = [const { AtomicU64::new(NOTHING) }; COUNT];
+
+/// How often the containers are measured (none: not at all).
+pub fn stats_interval() -> Option<std::time::Duration> {
+    match value(2) {
+        0 => None,
+        secs => Some(std::time::Duration::from_secs(secs)),
+    }
+}
 
 /// What the setting number `i` is now (its default until it is read).
 pub fn value(i: usize) -> u64 {
@@ -55,6 +82,10 @@ pub fn value(i: usize) -> u64 {
 }
 
 fn label(spec: &Spec, value: u64, french: bool) -> String {
+    let zero = if french { spec.zero.1 } else { spec.zero.0 };
+    if value == 0 && !zero.is_empty() {
+        return zero.to_string();
+    }
     let unit = if french { spec.unit.1 } else { spec.unit.0 };
     if unit.is_empty() {
         value.to_string()
@@ -67,8 +98,8 @@ fn label(spec: &Spec, value: u64, french: bool) -> String {
 pub struct Page {
     pub french: bool,
     pub waits: bool,
-    kept: [u64; 2],
-    draft: [u64; 2],
+    kept: [u64; COUNT],
+    draft: [u64; COUNT],
 }
 
 impl Default for Page {

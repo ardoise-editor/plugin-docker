@@ -16,6 +16,35 @@ fn field(dialog: &Dialog, id: &str, label: &str, hint: &str) -> Node {
     .spacing(2.0)
 }
 
+/// A field with a line of help under it.
+fn field_help(dialog: &Dialog, id: &str, label: &str, hint: &str, help: &str) -> Node {
+    column([field(dialog, id, label, hint), muted(t!(help))]).spacing(2.0)
+}
+
+/// Short fields side by side.
+fn pair(left: Node, right: Node) -> Node {
+    row([left, right]).spacing(12.0)
+}
+
+/// The command a window runs, under its title.
+fn subtitle(command: &str) -> Node {
+    muted(command)
+}
+
+/// Options in a grid of two columns.
+fn options(ticks: Vec<Node>) -> Node {
+    let mut rows = Vec::new();
+    let mut ticks = ticks.into_iter();
+    while let Some(first) = ticks.next() {
+        let mut cells = vec![first];
+        cells.extend(ticks.next());
+        rows.push(row(cells).spacing(12.0));
+    }
+    let mut nodes = vec![text(t!("docker.options_title")).style(TextStyle::Caption)];
+    nodes.extend(rows);
+    column(nodes).spacing(6.0)
+}
+
 fn tick(dialog: &Dialog, id: &str, label: &str) -> Node {
     checkbox(format!("b.{id}"), t!(label), dialog.form.on(id))
 }
@@ -37,38 +66,19 @@ fn cleanup(dialog: &Dialog) -> Vec<Node> {
     let mut nodes = Vec::new();
     match &dialog.preview {
         Some(preview) => {
-            // What it takes and what can be won back come first: the window
-            // is not wide.
-            let titles = [
-                "docker.kind",
-                "docker.size",
-                "docker.reclaimable",
-                "docker.total",
-                "docker.active",
-            ]
-            .map(|k| t!(k).into_owned());
-            let rows: Vec<Vec<String>> = preview
+            // What each kind takes comes first, as a line of figures.
+            let figures: Vec<Node> = preview
                 .usage
                 .iter()
                 .map(|u| {
-                    vec![
-                        u.kind.clone(),
-                        u.size.clone(),
-                        u.reclaimable.clone(),
-                        u.total_count.clone(),
-                        u.active.clone(),
-                    ]
+                    column([
+                        text(u.kind.clone()).style(TextStyle::Caption),
+                        text(super::format::size(&u.size)).style(TextStyle::Heading),
+                    ])
+                    .spacing(2.0)
                 })
                 .collect();
-            let mut usage = super::table("usage", &titles, &rows);
-            for (column, width) in usage
-                .columns
-                .iter_mut()
-                .zip([120.0, 80.0, 130.0, 60.0, 60.0])
-            {
-                column.width = Some(width);
-            }
-            nodes.push(Node::from(usage).height(150.0));
+            nodes.push(card([row(figures).spacing(24.0)]));
         }
         None => nodes.push(muted(t!("docker.measuring"))),
     }
@@ -98,7 +108,7 @@ fn cleanup(dialog: &Dialog) -> Vec<Node> {
                 .map(|l| text(l).style(TextStyle::Mono)),
         );
     }
-    nodes.push(scroll(column(boxes).spacing(4.0)).height(300.0));
+    nodes.extend(boxes);
     nodes
 }
 
@@ -127,6 +137,11 @@ fn file_actions(app: &App, path: &std::path::Path, line: Option<usize>) -> Vec<N
                     button("docker.pull", "pull", "download"),
                 ],
             ];
+            rows.push(vec![
+                button("docker.watch", "watch", "zap"),
+                button("docker.up_watch", "upwatch", "play"),
+                button("docker.profiles", "profiles", "list-tree"),
+            ]);
             if matches!(target.map(|t| &t.what), Some(What::Service(_))) {
                 rows.push(vec![
                     button("docker.shell", "shell", "terminal"),
@@ -141,11 +156,32 @@ fn file_actions(app: &App, path: &std::path::Path, line: Option<usize>) -> Vec<N
             }
             rows
         }
+        crate::dockerfile::Kind::Bake => vec![
+            vec![
+                button("docker.bake", "bake", "play"),
+                button("docker.bake_print", "bake_print", "check"),
+                button("docker.build_options", "bake_options", "sliders-horizontal"),
+            ],
+            vec![button("docker.go_to", "goto", "list-tree")],
+        ],
+        crate::dockerfile::Kind::DevContainer => vec![
+            vec![
+                button("docker.dev_up", "up", "play"),
+                button("docker.dev_rebuild", "rebuild", "rotate-ccw"),
+                button("docker.shell", "shell", "terminal"),
+            ],
+            vec![
+                button("docker.stop", "stop", "square"),
+                button("docker.remove", "remove", "trash-2"),
+                button("docker.dev_open", "open", "file"),
+            ],
+        ],
         crate::dockerfile::Kind::Dockerfile => vec![
             vec![
                 button("docker.build_run", "build_run", "play"),
                 button("docker.build", "build", "zap"),
             ],
+            vec![button("docker.go_to", "goto", "list-tree")],
             vec![
                 button(
                     "docker.build_options",
@@ -177,22 +213,36 @@ pub fn dialog(app: &App, dialog: &Dialog) -> Node {
             let mut networks = vec![String::new()];
             networks.extend(app.data.networks.iter().map(|n| n.name.clone()));
             vec![
-                field(dialog, "image", "docker.image", "nginx:latest"),
-                field(dialog, "name", "docker.name", ""),
-                field(dialog, "ports", "docker.ports", "8080:80 5432:5432"),
-                field(
-                    dialog,
-                    "volumes",
-                    "docker.volumes",
-                    "data:/var/lib/data \"/my dir:/app\"",
+                subtitle("docker run"),
+                pair(
+                    field(dialog, "image", "docker.image", "nginx:latest"),
+                    field(dialog, "name", "docker.name", ""),
                 ),
-                field(
-                    dialog,
-                    "env",
-                    "docker.environment",
-                    "KEY=value \"OTHER=two words\"",
+                pair(
+                    field_help(
+                        dialog,
+                        "ports",
+                        "docker.ports",
+                        "8080:80 5432:5432",
+                        "docker.hint_ports",
+                    ),
+                    field_help(
+                        dialog,
+                        "volumes",
+                        "docker.volumes",
+                        "data:/var/lib/data \"/my dir:/app\"",
+                        "docker.hint_volumes",
+                    ),
                 ),
-                field(dialog, "env_file", "docker.env_file", ".env"),
+                pair(
+                    field(
+                        dialog,
+                        "env",
+                        "docker.environment",
+                        "KEY=value \"OTHER=two words\"",
+                    ),
+                    field(dialog, "env_file", "docker.env_file", ".env"),
+                ),
                 row([
                     choice(dialog, "network", "docker.network", networks),
                     choice(
@@ -203,64 +253,117 @@ pub fn dialog(app: &App, dialog: &Dialog) -> Node {
                             .map(String::from)
                             .to_vec(),
                     ),
+                    field(dialog, "command", "docker.command", ""),
                 ])
-                .spacing(8.0),
-                field(dialog, "command", "docker.command", ""),
-                field(dialog, "options", "docker.options", "--memory 512m"),
-                row([
+                .spacing(12.0),
+                options(vec![
                     tick(dialog, "detach", "docker.detach"),
                     tick(dialog, "interactive", "docker.interactive"),
                     tick(dialog, "rm", "docker.auto_remove"),
                     tick(dialog, "publish_all", "docker.publish_all"),
-                ])
-                .spacing(10.0),
+                ]),
+                field(dialog, "options", "docker.options", "--memory 512m"),
             ]
         }
         DialogKind::Pull => {
             ok = Some(("docker.pull", ButtonStyle::Primary));
-            vec![field(dialog, "image", "docker.image", "postgres:17")]
+            vec![
+                subtitle("docker pull"),
+                field(dialog, "image", "docker.image", "postgres:17"),
+            ]
         }
         DialogKind::Build => {
             ok = Some(("docker.build", ButtonStyle::Primary));
             start.push(button(t!("docker.build_run"), "dlg.build_run"));
+            let mut builders = vec![String::new()];
+            builders.extend(app.data.builders.iter().map(|b| b.name.clone()));
             vec![
-                field(dialog, "file", "docker.dockerfile", "Dockerfile"),
-                field(dialog, "context", "docker.build_context", "."),
-                field(dialog, "tag", "docker.tag", "app:latest"),
-                field(dialog, "target", "docker.target", ""),
-                field(dialog, "build_args", "docker.build_args", "VERSION=1"),
-                field(dialog, "platform", "docker.platform", "linux/amd64"),
-                field(dialog, "options", "docker.options", ""),
-                row([
-                    tick(dialog, "no_cache", "docker.no_cache"),
-                    tick(dialog, "pull", "docker.pull_base"),
-                ])
-                .spacing(10.0),
+                subtitle("docker build"),
+                scroll(
+                    column([
+                        pair(
+                            field(dialog, "file", "docker.dockerfile", "Dockerfile"),
+                            field(dialog, "context", "docker.build_context", "."),
+                        ),
+                        pair(
+                            field(dialog, "tag", "docker.tag", "app:latest"),
+                            field(dialog, "target", "docker.target", ""),
+                        ),
+                        pair(
+                            field(dialog, "build_args", "docker.build_args", "VERSION=1"),
+                            field(
+                                dialog,
+                                "platform",
+                                "docker.platform",
+                                "linux/amd64,linux/arm64",
+                            ),
+                        ),
+                        pair(
+                            choice(dialog, "builder", "docker.builder", builders),
+                            field(dialog, "ssh", "docker.build_ssh", "default"),
+                        ),
+                        field(
+                            dialog,
+                            "secret",
+                            "docker.build_secret",
+                            "id=npmrc,src=.npmrc",
+                        ),
+                        pair(
+                            field(
+                                dialog,
+                                "cache_from",
+                                "docker.cache_from",
+                                "type=registry,ref=app:cache",
+                            ),
+                            field(dialog, "cache_to", "docker.cache_to", "type=inline"),
+                        ),
+                        field(dialog, "options", "docker.options", ""),
+                        options(vec![
+                            tick(dialog, "no_cache", "docker.no_cache"),
+                            tick(dialog, "pull", "docker.pull_base"),
+                            tick(dialog, "plain", "docker.plain_progress"),
+                            tick(dialog, "push", "docker.push_after"),
+                            tick(dialog, "load", "docker.load_after"),
+                        ]),
+                    ])
+                    .spacing(10.0),
+                )
+                .height(430.0),
             ]
         }
         DialogKind::Volume => vec![
-            field(dialog, "name", "docker.name", ""),
-            field(dialog, "driver", "docker.driver", "local"),
+            subtitle("docker volume create"),
+            pair(
+                field(dialog, "name", "docker.name", ""),
+                field(dialog, "driver", "docker.driver", "local"),
+            ),
         ],
         DialogKind::Network => vec![
-            field(dialog, "name", "docker.name", ""),
-            field(dialog, "driver", "docker.driver", "bridge"),
+            subtitle("docker network create"),
+            pair(
+                field(dialog, "name", "docker.name", ""),
+                field(dialog, "driver", "docker.driver", "bridge"),
+            ),
             field(dialog, "subnet", "docker.subnet", "172.30.0.0/16"),
-            tick(dialog, "internal", "docker.internal"),
+            options(vec![tick(dialog, "internal", "docker.internal")]),
         ],
         DialogKind::Tag(image) => vec![
-            muted(image),
+            subtitle(&format!("docker tag {image}")),
             field(dialog, "tag", "docker.new_tag", "registry/name:1.0"),
         ],
         DialogKind::Exec(_) => {
             ok = Some(("docker.run", ButtonStyle::Primary));
             vec![
+                subtitle("docker exec"),
                 field(dialog, "command", "docker.command", "ls -la /"),
-                field(dialog, "user", "docker.user", "root"),
-                field(dialog, "workdir", "docker.workdir", "/app"),
+                pair(
+                    field(dialog, "user", "docker.user", "root"),
+                    field(dialog, "workdir", "docker.workdir", "/app"),
+                ),
             ]
         }
         DialogKind::Commit(_) => vec![
+            subtitle("docker commit"),
             field(dialog, "tag", "docker.new_image", "name:1.0"),
             field(dialog, "message", "docker.message", ""),
         ],
@@ -296,7 +399,7 @@ pub fn dialog(app: &App, dialog: &Dialog) -> Node {
         DialogKind::Push(image) => {
             ok = Some(("docker.push", ButtonStyle::Primary));
             vec![
-                muted(image),
+                subtitle(&format!("docker push {image}")),
                 choice(
                     dialog,
                     "registry",
@@ -306,6 +409,160 @@ pub fn dialog(app: &App, dialog: &Dialog) -> Node {
                 field(dialog, "repository", "docker.repository", "name/app"),
                 field(dialog, "tag", "docker.tag_name", "latest"),
             ]
+        }
+        DialogKind::Rename(_) => vec![
+            subtitle("docker rename"),
+            field(dialog, "name", "docker.new_name", ""),
+        ],
+        DialogKind::Update(_) => vec![
+            subtitle("docker update"),
+            muted(t!("docker.update_hint")),
+            choice(
+                dialog,
+                "restart",
+                "docker.restart_policy",
+                ["", "no", "always", "unless-stopped", "on-failure"]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+            row([
+                field(dialog, "memory", "docker.memory_limit", "512m"),
+                field(dialog, "memory_swap", "docker.memory_swap", "1g"),
+            ])
+            .spacing(8.0),
+            row([
+                field(dialog, "cpus", "docker.cpus_limit", "1.5"),
+                field(dialog, "pids_limit", "docker.pids_limit", "200"),
+            ])
+            .spacing(8.0),
+        ],
+        DialogKind::Profiles(compose) => {
+            let mut nodes = vec![muted(
+                compose
+                    .project
+                    .clone()
+                    .or_else(|| compose.files.first().map(|f| f.display().to_string()))
+                    .unwrap_or_default(),
+            )];
+            nodes.push(muted(t!("docker.profiles_hint")));
+            if dialog.choices.is_empty() {
+                nodes.push(muted(t!("docker.profiles_none_found")));
+            }
+            nodes.extend(dialog.choices.iter().map(|name| {
+                checkbox(
+                    format!("b.profile:{name}"),
+                    name.clone(),
+                    dialog.form.on(&format!("profile:{name}")),
+                )
+            }));
+            nodes.push(field(
+                dialog,
+                "profiles",
+                "docker.profiles_other",
+                "debug tools",
+            ));
+            nodes
+        }
+        DialogKind::Context => vec![
+            subtitle("docker context create"),
+            field(dialog, "name", "docker.name", "production"),
+            field(
+                dialog,
+                "host",
+                "docker.endpoint",
+                "ssh://user@server · tcp://host:2376 · unix:///var/run/docker.sock",
+            ),
+            field(dialog, "description", "docker.description", ""),
+        ],
+        DialogKind::Builder => vec![
+            subtitle("docker buildx create"),
+            pair(
+                field(dialog, "name", "docker.name", "multiarch"),
+                field(dialog, "driver", "docker.driver", "docker-container"),
+            ),
+            field(
+                dialog,
+                "platforms",
+                "docker.platforms",
+                "linux/amd64 linux/arm64",
+            ),
+            options(vec![
+                tick(dialog, "use", "docker.use_builder"),
+                tick(dialog, "bootstrap", "docker.bootstrap"),
+            ]),
+        ],
+        DialogKind::Bake(_) => {
+            ok = Some(("docker.bake", ButtonStyle::Primary));
+            start.push(button(t!("docker.load_targets"), "dlg.targets").enabled(!dialog.busy));
+            let mut builders = vec![String::new()];
+            builders.extend(app.data.builders.iter().map(|b| b.name.clone()));
+            let target = if dialog.choices.is_empty() {
+                field(dialog, "target", "docker.bake_targets", "default")
+            } else {
+                let mut options = dialog.choices.clone();
+                options.insert(0, String::new());
+                choice(dialog, "target", "docker.bake_targets", options)
+            };
+            vec![
+                field(dialog, "file", "docker.bake_file", "docker-bake.hcl"),
+                target,
+                choice(dialog, "builder", "docker.builder", builders),
+                field(
+                    dialog,
+                    "set",
+                    "docker.bake_set",
+                    "*.platform=linux/arm64 app.tags=app:1",
+                ),
+                field(dialog, "options", "docker.options", ""),
+                row([
+                    tick(dialog, "load", "docker.load_after"),
+                    tick(dialog, "push", "docker.push_after"),
+                    tick(dialog, "no_cache", "docker.no_cache"),
+                    tick(dialog, "pull", "docker.pull_base"),
+                    tick(dialog, "print", "docker.print_only"),
+                ])
+                .spacing(10.0),
+            ]
+        }
+        DialogKind::NewFile => {
+            ok = Some(("docker.create", ButtonStyle::Primary));
+            let kinds: Vec<String> = crate::features::NEW_KINDS
+                .iter()
+                .map(|k| crate::features::kind_label(k))
+                .collect();
+            let kind = crate::features::kind_of(dialog.form.get("kind"));
+            let mut nodes = vec![choice(dialog, "kind", "docker.new_kind", kinds)];
+            let models = crate::features::models(kind);
+            if !models.is_empty() {
+                nodes.push(choice(
+                    dialog,
+                    "template",
+                    "docker.template",
+                    models.into_iter().map(|(_, label)| label).collect(),
+                ));
+            }
+            nodes.push(field(dialog, "folder", "docker.folder", ""));
+            if kind == "init" {
+                nodes.push(muted(t!("docker.init_hint")));
+            } else {
+                nodes.push(field(
+                    dialog,
+                    "name",
+                    "docker.file_name",
+                    crate::features::default_name(kind),
+                ));
+            }
+            nodes
+        }
+        DialogKind::Goto(_) => {
+            ok = None;
+            let found: Vec<Item> = dialog
+                .choices
+                .iter()
+                .filter_map(|c| c.split_once('\t'))
+                .map(|(line, label)| item(line.to_string(), label.to_string()))
+                .collect();
+            vec![scroll(list("goto", found)).height(320.0)]
         }
         DialogKind::Cleanup => {
             ok = Some(("docker.clean_now", ButtonStyle::Danger));

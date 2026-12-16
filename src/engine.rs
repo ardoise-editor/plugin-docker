@@ -56,6 +56,16 @@ impl Cli {
             .map(|out| String::from_utf8_lossy(&out).into_owned())
     }
 
+    /// The same, in a folder (`bake` reads its paths from there).
+    pub fn run_in<S: AsRef<str>>(
+        &self,
+        dir: &std::path::Path,
+        args: &[S],
+    ) -> Result<String, String> {
+        self.run_full(args, None, short_wait(), Some(dir))
+            .map(|out| String::from_utf8_lossy(&out).into_owned())
+    }
+
     /// Runs with `input` on the standard input.
     pub fn run_with<S: AsRef<str>>(
         &self,
@@ -63,8 +73,21 @@ impl Cli {
         input: Option<Vec<u8>>,
         limit: Duration,
     ) -> Result<Vec<u8>, String> {
-        let mut child = self
-            .command(args)
+        self.run_full(args, input, limit, None)
+    }
+
+    fn run_full<S: AsRef<str>>(
+        &self,
+        args: &[S],
+        input: Option<Vec<u8>>,
+        limit: Duration,
+        dir: Option<&std::path::Path>,
+    ) -> Result<Vec<u8>, String> {
+        let mut command = self.command(args);
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
+        let mut child = command
             .stdin(if input.is_some() {
                 Stdio::piped()
             } else {
@@ -151,6 +174,12 @@ impl Cli {
         self.lines(&["context", "ls", "--format", "{{json .}}"])
     }
 
+    pub fn builders(&self) -> Result<Vec<crate::buildx::Builder>, String> {
+        Ok(crate::buildx::parse_builders(
+            &self.run(&["buildx", "ls", "--format", "json"])?,
+        ))
+    }
+
     pub fn disk_usage(&self) -> Result<Vec<Usage>, String> {
         parse_lines(&self.run_long(&["system", "df", "--format", "{{json .}}"])?)
     }
@@ -183,6 +212,8 @@ const CONTAINER_FORMAT: &str = concat!(
     r#""project":{{json (.Label "com.docker.compose.project")}},"#,
     r#""service":{{json (.Label "com.docker.compose.service")}},"#,
     r#""files":{{json (.Label "com.docker.compose.project.config_files")}},"#,
+    r#""networks":{{json .Networks}},"#,
+    r#""dev":{{json (.Label "devcontainer.local_folder")}},"#,
     r#""dir":{{json (.Label "com.docker.compose.project.working_dir")}},"#,
     // `files::HELPER_LABEL`.
     r#""helper":{{json (.Label "dev.ardoise.helper")}}}"#,
@@ -201,6 +232,10 @@ pub struct Container {
     pub service: String,
     pub files: String,
     pub dir: String,
+    /// The names of its networks, separated by commas.
+    pub networks: String,
+    /// The folder of the project, on a container of a dev container.
+    pub dev: String,
     /// Set on the containers the plugin makes for itself.
     pub helper: String,
 }
@@ -218,6 +253,28 @@ impl Container {
     pub fn prunable(&self) -> bool {
         matches!(self.state.as_str(), "exited" | "created" | "dead")
     }
+
+    /// What its healthcheck says, as the status column words it.
+    pub fn health(&self) -> Health {
+        if self.status.contains("(unhealthy)") {
+            Health::Unhealthy
+        } else if self.status.contains("(healthy)") {
+            Health::Healthy
+        } else if self.status.contains("(health: starting)") {
+            Health::Starting
+        } else {
+            Health::None
+        }
+    }
+}
+
+/// The state of a healthcheck. The order is that of what is told first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Health {
+    None,
+    Healthy,
+    Starting,
+    Unhealthy,
 }
 
 /// An id cut to the 12 characters `docker` shows.
@@ -281,6 +338,7 @@ impl Network {
 pub struct DockerContext {
     pub name: String,
     pub current: bool,
+    pub description: String,
     pub docker_endpoint: String,
 }
 
@@ -375,6 +433,25 @@ mod tests {
         assert!(split_words("\"open").is_err());
         assert!(split_words("  ").unwrap().is_empty());
         assert_eq!(quote("a'b"), r"'a'\''b'");
+    }
+
+    #[test]
+    fn the_health_is_read_from_the_status() {
+        let status = |s: &str| Container {
+            status: s.into(),
+            ..Container::default()
+        };
+        assert_eq!(status("Up 2 hours (healthy)").health(), Health::Healthy);
+        assert_eq!(
+            status("Up 1 minute (unhealthy)").health(),
+            Health::Unhealthy
+        );
+        assert_eq!(
+            status("Up 3 seconds (health: starting)").health(),
+            Health::Starting
+        );
+        assert_eq!(status("Up 2 hours").health(), Health::None);
+        assert!(Health::Unhealthy > Health::Starting && Health::Starting > Health::Healthy);
     }
 
     #[test]

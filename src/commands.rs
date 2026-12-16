@@ -126,11 +126,37 @@ pub fn build(form: &Form) -> Result<Vec<String>, String> {
         args.push("--build-arg".into());
         args.push(value);
     }
-    if form.on("no_cache") {
-        args.push("--no-cache".into());
+    let builder = form.get("builder");
+    if !builder.is_empty() {
+        args.push("--builder".into());
+        args.push(name_arg(builder)?.to_string());
     }
-    if form.on("pull") {
-        args.push("--pull".into());
+    for (field, flag) in [
+        ("secret", "--secret"),
+        ("ssh", "--ssh"),
+        ("cache_from", "--cache-from"),
+        ("cache_to", "--cache-to"),
+    ] {
+        for value in split_words(form.get(field))? {
+            args.push(flag.into());
+            args.push(value);
+        }
+    }
+    for (flag, on) in [
+        ("--no-cache", form.on("no_cache")),
+        ("--pull", form.on("pull")),
+        ("--push", form.on("push")),
+        ("--load", form.on("load")),
+    ] {
+        if on {
+            args.push(flag.into());
+        }
+    }
+    if form.on("push") && form.on("load") {
+        return Err(rust_i18n::t!("docker.push_and_load").to_string());
+    }
+    if form.on("plain") {
+        args.extend(words(&["--progress", "plain"]));
     }
     args.extend(split_words(form.get("options"))?);
     args.push(name_arg(form.get("context"))?.to_string());
@@ -141,6 +167,8 @@ pub fn build(form: &Form) -> Result<Vec<String>, String> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Compose {
     pub files: Vec<PathBuf>,
+    /// The profiles to start (`--profile`).
+    pub profiles: Vec<String>,
     pub project: Option<String>,
     pub dir: Option<PathBuf>,
     pub service: Option<String>,
@@ -153,6 +181,8 @@ impl Compose {
             "up" => &["up", "-d"],
             "upbuild" => &["up", "-d", "--build"],
             "recreate" => &["up", "-d", "--force-recreate"],
+            "watch" => &["watch"],
+            "upwatch" => &["up", "--build", "--watch"],
             "down" => &["down"],
             "downv" => &["down", "--volumes"],
             "downall" => &["down", "--volumes", "--rmi", "local", "--remove-orphans"],
@@ -181,6 +211,9 @@ impl Compose {
     /// gone is still known by its name.
     pub fn base(&self) -> Vec<String> {
         let mut args = words(&["compose"]);
+        for profile in &self.profiles {
+            args.extend(words(&["--profile", profile]));
+        }
         if let Some(project) = &self.project {
             args.extend(words(&["-p", project]));
         }
@@ -196,6 +229,48 @@ impl Compose {
         }
         args
     }
+}
+
+/// `docker update` from its dialog: only what was filled in changes.
+pub fn update(form: &Form, container: &str) -> Result<Vec<String>, String> {
+    let mut args = words(&["update"]);
+    for (field, flag) in [
+        ("restart", "--restart"),
+        ("memory", "--memory"),
+        ("memory_swap", "--memory-swap"),
+        ("cpus", "--cpus"),
+        ("pids_limit", "--pids-limit"),
+    ] {
+        let value = form.get(field);
+        if !value.is_empty() {
+            args.push(flag.into());
+            args.push(name_arg(value)?.to_string());
+        }
+    }
+    if args.len() == 1 {
+        return Err(rust_i18n::t!("docker.nothing_to_update").to_string());
+    }
+    args.push(container.to_string());
+    Ok(args)
+}
+
+/// `docker context create` from its dialog.
+pub fn context_create(form: &Form) -> Result<Vec<String>, String> {
+    let name = name_arg(form.get("name"))?;
+    let host = form.get("host");
+    let known = ["unix://", "ssh://", "tcp://", "npipe://", "fd://"];
+    if !known.iter().any(|scheme| host.starts_with(scheme)) || host.chars().any(char::is_whitespace)
+    {
+        return Err(rust_i18n::t!("docker.bad_endpoint", name = host).to_string());
+    }
+    let mut args = words(&["context", "create", name, "--docker"]);
+    args.push(format!("host={host}"));
+    let description = form.get("description");
+    if !description.is_empty() {
+        args.push("--description".into());
+        args.push(description.to_string());
+    }
+    Ok(args)
 }
 
 /// The boxes of the cleanup, in the order they run: containers first (they
@@ -314,6 +389,92 @@ mod tests {
             ]
         );
         assert!(build(&Form::default()).is_err());
+    }
+
+    #[test]
+    fn a_build_may_name_its_builder_secrets_caches_and_where_it_goes() {
+        let f = form(
+            &[
+                ("file", "/p/Dockerfile"),
+                ("tag", "a:1"),
+                ("context", "/p"),
+                ("platform", "linux/amd64,linux/arm64"),
+                ("builder", "multi"),
+                ("secret", "id=npm,src=.npmrc"),
+                ("ssh", "default"),
+                ("cache_from", "type=registry,ref=a:cache"),
+                ("cache_to", "type=inline"),
+            ],
+            &["push", "plain"],
+        );
+        assert_eq!(
+            build(&f).unwrap().join("|"),
+            "build|-f|/p/Dockerfile|-t|a:1|--platform|linux/amd64,linux/arm64|--builder|multi|--secret|id=npm,src=.npmrc|--ssh|default|--cache-from|type=registry,ref=a:cache|--cache-to|type=inline|--push|--progress|plain|/p"
+        );
+        let both = form(&[("context", "/p")], &["push", "load"]);
+        assert!(build(&both).is_err());
+        assert!(build(&form(&[("builder", "-x"), ("context", "/p")], &[])).is_err());
+    }
+
+    #[test]
+    fn an_update_changes_only_what_was_filled_in() {
+        let f = form(
+            &[
+                ("restart", "unless-stopped"),
+                ("memory", "512m"),
+                ("cpus", "1.5"),
+            ],
+            &[],
+        );
+        assert_eq!(
+            update(&f, "web").unwrap().join("|"),
+            "update|--restart|unless-stopped|--memory|512m|--cpus|1.5|web"
+        );
+        assert!(update(&Form::default(), "web").is_err());
+        assert!(update(&form(&[("memory", "--x")], &[]), "web").is_err());
+    }
+
+    #[test]
+    fn a_context_needs_a_name_and_an_endpoint_of_a_known_kind() {
+        let f = form(
+            &[
+                ("name", "prod"),
+                ("host", "ssh://me@server.example"),
+                ("description", "The server"),
+            ],
+            &[],
+        );
+        assert_eq!(
+            context_create(&f).unwrap().join("|"),
+            "context|create|prod|--docker|host=ssh://me@server.example|--description|The server"
+        );
+        for (name, host) in [
+            ("p", "server"),
+            ("p", "ssh://a b"),
+            ("-x", "tcp://h:1"),
+            ("", "tcp://h:1"),
+        ] {
+            let f = form(&[("name", name), ("host", host)], &[]);
+            assert!(context_create(&f).is_err(), "{name} {host}");
+        }
+    }
+
+    #[test]
+    fn profiles_and_watch_come_with_compose() {
+        let c = Compose {
+            profiles: vec!["debug".into(), "tools".into()],
+            project: Some("p".into()),
+            service: Some("web".into()),
+            ..Compose::default()
+        };
+        assert_eq!(
+            c.args("watch").unwrap().join("|"),
+            "compose|--profile|debug|--profile|tools|-p|p|watch|web"
+        );
+        assert_eq!(
+            c.args("upwatch").unwrap()[7..],
+            ["up", "--build", "--watch", "web"]
+        );
     }
 
     #[test]

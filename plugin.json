@@ -1,7 +1,7 @@
 {
   "id": "ardoise.docker",
   "name": { "en": "Docker", "fr": "Docker" },
-  "version": "1.2.1",
+  "version": "1.3.0",
   "api": 1,
   "description": {
     "en": "Containers, images, volumes, networks, registries and Compose: shells, logs, files of containers and volumes, cleanup, ▶ and completion in Dockerfiles",
@@ -19,7 +19,11 @@
       { "id": "docker.run", "title": { "en": "Docker: New Container…", "fr": "Docker : nouveau conteneur…" } },
       { "id": "docker.pull", "title": { "en": "Docker: Pull an Image…", "fr": "Docker : télécharger une image…" } },
       { "id": "docker.cleanup", "title": { "en": "Docker: Clean Up…", "fr": "Docker : nettoyer…" } },
-      { "id": "docker.file", "title": { "en": "Docker: Run This File…", "fr": "Docker : lancer ce fichier…" } }
+      { "id": "docker.file", "title": { "en": "Docker: Run This File…", "fr": "Docker : lancer ce fichier…" } },
+      { "id": "docker.create_file", "title": { "en": "Docker: New Docker File…", "fr": "Docker : nouveau fichier Docker…" } },
+      { "id": "docker.goto", "title": { "en": "Docker: Go to a Definition…", "fr": "Docker : aller à une définition…" } },
+      { "id": "docker.bake", "title": { "en": "Docker: Bake…", "fr": "Docker : bake…" } },
+      { "id": "docker.devcontainer", "title": { "en": "Docker: Dev Container", "fr": "Docker : dev container" } }
     ],
     "panels": [
       { "id": "docker", "title": { "en": "Docker", "fr": "Docker" }, "icon": "\uf308" },

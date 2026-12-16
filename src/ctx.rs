@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::commands::words;
 use crate::console::{Session, OUTPUT};
 use crate::dockerfile::Kind;
-use crate::engine::Cli;
+use crate::engine::{Cli, Health};
 use crate::registry::{self, Registry};
 use crate::state::*;
 use crate::{files, ui};
@@ -36,6 +36,8 @@ pub struct Ctx {
     pub host: Host,
     /// The engine changed since the last listing.
     pub dirty: Arc<AtomicBool>,
+    /// Something wants the load measured now.
+    pub measure_now: Arc<AtomicBool>,
 }
 
 impl Ctx {
@@ -44,6 +46,7 @@ impl Ctx {
             app: Arc::new(Mutex::new(App::new())),
             host,
             dirty: Arc::default(),
+            measure_now: Arc::default(),
         }
     }
 
@@ -132,7 +135,8 @@ impl Ctx {
                 return;
             }
             match data {
-                Ok(data) => {
+                Ok(mut data) => {
+                    data.builders = std::mem::take(&mut app.data.builders);
                     app.data = data;
                     app.loaded = true;
                     app.error.clear();
@@ -146,6 +150,36 @@ impl Ctx {
         }
         self.draw_all();
         self.watch();
+        if self.lock().open.contains("g.builders") {
+            self.load_builders();
+        }
+    }
+
+    /// The builders, looked at when asked: `buildx ls` may be slow.
+    pub fn load_builders(&self) {
+        let (ctx, cli) = (self.clone(), self.cli());
+        std::thread::spawn(move || {
+            let listed = cli.builders();
+            {
+                let mut app = ctx.lock();
+                match listed {
+                    Ok(list) => app.data.builders = list,
+                    Err(_) => app.data.builders.clear(),
+                }
+            }
+            ctx.draw_panel();
+            // The dialogs that offer them.
+            let dialogs: Vec<String> = ctx
+                .lock()
+                .views
+                .iter()
+                .filter(|(_, v)| matches!(v, View::Dialog(_)))
+                .map(|(k, _)| k.clone())
+                .collect();
+            for id in dialogs {
+                ctx.draw_view(&id);
+            }
+        });
     }
 
     pub fn refresh(&self) {
@@ -153,7 +187,8 @@ impl Ctx {
         std::thread::spawn(move || ctx.reload());
     }
 
-    /// Follows `docker events`, to list again when something changes.
+    /// Follows `docker events`, to list again when something changes, and
+    /// to tell when a container becomes unhealthy.
     fn watch(&self) {
         let mut app = self.lock();
         if let Some(watcher) = &mut app.watcher {
@@ -166,7 +201,7 @@ impl Ctx {
         }
         let spawned = app
             .cli
-            .command(&["events", "--format", "{{.Action}}"])
+            .command(&["events", "--format", "{{json .}}"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -174,10 +209,35 @@ impl Ctx {
         let Ok(mut child) = spawned else { return };
         if let Some(out) = child.stdout.take() {
             let dirty = self.dirty.clone();
+            let host = self.host.clone();
             std::thread::spawn(move || {
+                let mut unhealthy: std::collections::BTreeSet<String> = Default::default();
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    if changes_the_lists(&line) {
+                    let event: Value = serde_json::from_str(&line).unwrap_or_default();
+                    let action = event["Action"].as_str().unwrap_or_default();
+                    if changes_the_lists(action) {
                         dirty.store(true, Ordering::Relaxed);
+                    }
+                    if event["Type"] != "container" {
+                        continue;
+                    }
+                    let name = event["Actor"]["Attributes"]["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                    match health_event(action) {
+                        Some(Health::Unhealthy) => {
+                            host.error(t!("docker.became_unhealthy", name = name.as_str()));
+                            unhealthy.insert(name);
+                        }
+                        // Told only when it recovers: starting up well is no news.
+                        Some(Health::Healthy) if unhealthy.remove(&name) => {
+                            host.notify(t!("docker.became_healthy", name = name.as_str()));
+                        }
+                        _ if action == "die" || action == "destroy" => {
+                            unhealthy.remove(&name);
+                        }
+                        _ => {}
                     }
                 }
             });
@@ -195,6 +255,7 @@ impl Ctx {
     /// The thread that draws the console as the commands print, and lists
     /// again after the engine changed.
     pub fn tick(&self) {
+        self.measure();
         let ctx = self.clone();
         std::thread::spawn(move || {
             let mut seen = OUTPUT.load(Ordering::Relaxed);
@@ -224,6 +285,55 @@ impl Ctx {
         });
     }
 
+    /// The thread that measures the containers while something shows them.
+    fn measure(&self) {
+        let ctx = self.clone();
+        std::thread::spawn(move || {
+            let mut last: Option<Instant> = None;
+            loop {
+                std::thread::sleep(Duration::from_millis(200));
+                let Some(every) = crate::settings::stats_interval() else {
+                    last = None;
+                    continue;
+                };
+                let (wanted, cli) = {
+                    let app = ctx.lock();
+                    let running = app.data.containers.iter().any(|c| c.running());
+                    let tab = app
+                        .views
+                        .values()
+                        .any(|v| matches!(v, View::Container(c) if c.tab == "stats"));
+                    ((app.panel_shown || tab) && running, app.cli.clone())
+                };
+                if !wanted {
+                    last = None;
+                    continue;
+                }
+                let asked = ctx.measure_now.swap(false, Ordering::Relaxed);
+                if !asked && last.is_some_and(|at| at.elapsed() < every) {
+                    continue;
+                }
+                let out = cli.run(&["stats", "--no-stream", "--format", crate::stats::FORMAT]);
+                if let Ok(out) = out {
+                    ctx.lock().load.add(crate::stats::parse(&out));
+                    ctx.draw_panel();
+                    let tabs: Vec<String> = ctx
+                        .lock()
+                        .views
+                        .iter()
+                        .filter(|(_, v)| matches!(v, View::Container(c) if c.tab == "stats"))
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    for tab in tabs {
+                        ctx.draw_view(&tab);
+                    }
+                }
+                // Measuring takes a second: the pause counts from its end.
+                last = Some(Instant::now());
+            }
+        });
+    }
+
     // ── Running ───────────────────────────────────────────────────────
 
     /// Runs commands one after the other, off the main thread; says how it
@@ -237,6 +347,19 @@ impl Ctx {
         };
         self.draw_panel();
         std::thread::spawn(move || {
+            let failed = commands.iter().find_map(|args| cli.run_long(args).err());
+            ctx.finish(&label, failed.map_or(Ok(()), Err));
+        });
+    }
+
+    /// The same for commands about the engines themselves (contexts):
+    /// the context chosen in the panel has no say in them.
+    pub fn job_global(&self, label: String, commands: Vec<Vec<String>>) {
+        let ctx = self.clone();
+        self.lock().busy.push(label.clone());
+        self.draw_panel();
+        std::thread::spawn(move || {
+            let cli = Cli::default();
             let failed = commands.iter().find_map(|args| cli.run_long(args).err());
             ctx.finish(&label, failed.map_or(Ok(()), Err));
         });
@@ -291,6 +414,22 @@ impl Ctx {
             .collect::<Vec<_>>()
             .join(" && ");
         self.console_program(title, "sh", words(&["-c", &script]), dir);
+    }
+
+    /// A line for the shell, in a tab of the console.
+    pub fn console_script(&self, title: String, script: &str, dir: Option<&Path>) {
+        self.console_program(title, "sh", words(&["-c", script]), dir);
+    }
+
+    /// A program of this machine (not `docker`) in a tab of the console.
+    pub fn console_host(
+        &self,
+        title: String,
+        program: &str,
+        args: Vec<String>,
+        dir: Option<&Path>,
+    ) {
+        self.console_program(title, program, args, dir);
     }
 
     fn console_program(&self, title: String, program: &str, args: Vec<String>, dir: Option<&Path>) {
@@ -377,6 +516,12 @@ impl Ctx {
             }
             _ => return,
         };
+        // The measures come from the thread that takes them.
+        if matches!(&wanted, Wanted::Container(_, tab) if tab == "stats") {
+            self.measure_now.store(true, Ordering::Relaxed);
+            self.draw_view(id);
+            return;
+        }
         let lists_files = match &wanted {
             Wanted::Container(_, tab) => tab == "files",
             Wanted::Object(ObjectKind::Volume, _) => {
@@ -399,9 +544,9 @@ impl Ctx {
                 Wanted::Container(container, tab) => {
                     let result = match tab.as_str() {
                         "top" => cli.run(&["top", &container]).map(|o| (None, Some(top(&o)))),
-                        "stats" => cli
-                            .run(&["stats", "--no-stream", "--format", STATS, &container])
-                            .map(|o| (None, Some(stats(&o)))),
+                        "changes" => cli
+                            .run(&["diff", &container])
+                            .map(|o| (None, Some(changes(&o)))),
                         _ => {
                             inspect(&["container", "inspect", &container]).map(|v| (Some(v), None))
                         }
@@ -768,6 +913,16 @@ fn save_edits(app: &App) {
     }
 }
 
+/// The health a `health_status: unhealthy` event says.
+fn health_event(action: &str) -> Option<Health> {
+    match action.strip_prefix("health_status: ")? {
+        "unhealthy" => Some(Health::Unhealthy),
+        "healthy" => Some(Health::Healthy),
+        "starting" => Some(Health::Starting),
+        _ => None,
+    }
+}
+
 /// Whether an event of the engine changes what the lists show (each `exec`
 /// and each copy of a file is one too, the plugin's own among them).
 fn changes_the_lists(action: &str) -> bool {
@@ -775,8 +930,6 @@ fn changes_the_lists(action: &str) -> bool {
         || matches!(action, "top" | "archive-path" | "extract-to-dir" | "resize"))
 }
 
-const STATS: &str =
-    "{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}\t{{.BlockIO}}\t{{.PIDs}}";
 const HISTORY: &str = "{{.CreatedSince}}\t{{.Size}}\t{{.CreatedBy}}";
 
 type Table = (Vec<String>, Vec<Vec<String>>);
@@ -790,17 +943,22 @@ fn tabbed(out: &str, titles: &[&str]) -> Table {
     )
 }
 
-fn stats(out: &str) -> Table {
-    tabbed(
-        out,
-        &[
-            "docker.cpu",
-            "docker.memory",
-            "docker.memory_percent",
-            "docker.network_io",
-            "docker.block_io",
-            "docker.pids",
+/// What `docker diff` prints: a letter and a path a line.
+fn changes(out: &str) -> Table {
+    let kind = |letter: &str| match letter {
+        "A" => t!("docker.diff_added"),
+        "D" => t!("docker.diff_deleted"),
+        _ => t!("docker.diff_changed"),
+    };
+    (
+        vec![
+            t!("docker.kind").into_owned(),
+            t!("docker.path").into_owned(),
         ],
+        out.lines()
+            .filter_map(|l| l.split_once(' '))
+            .map(|(letter, path)| vec![kind(letter).into_owned(), path.to_string()])
+            .collect(),
     )
 }
 
@@ -842,6 +1000,30 @@ mod tests {
         let (titles, rows) = top("UID   PID   CMD\nroot  12    sleep  60 now\n");
         assert_eq!(titles, ["UID", "PID", "CMD"]);
         assert_eq!(rows, [["root", "12", "sleep  60 now"]]);
+    }
+
+    #[test]
+    fn the_health_is_told_by_its_event() {
+        assert_eq!(
+            health_event("health_status: unhealthy"),
+            Some(Health::Unhealthy)
+        );
+        assert_eq!(
+            health_event("health_status: healthy"),
+            Some(Health::Healthy)
+        );
+        assert_eq!(health_event("health_status"), None);
+        assert_eq!(health_event("die"), None);
+    }
+
+    #[test]
+    fn the_changes_of_a_container_are_a_letter_and_a_path() {
+        let (titles, rows) = changes("A /new file\nC /etc\nD /gone\n");
+        assert_eq!(titles.len(), 2);
+        assert_eq!(rows[0][1], "/new file");
+        assert_eq!(rows.len(), 3);
+        assert_ne!(rows[0][0], rows[1][0]);
+        assert_ne!(rows[1][0], rows[2][0]);
     }
 
     #[test]
